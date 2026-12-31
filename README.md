@@ -135,3 +135,7 @@ Measured on 30 December 2026 in containers, on the same four processors, in the 
 - Both sync equally often (34 and 30 times for 3,000 writes), but a sync costs next to nothing in these containers. On a disk where it is slow, writes of both are slower and closer together.
 - **Slow in both:** `ZRANGE` by place in the middle of a large sorted set. It counts from the start, and while it does, the other calls to that database wait: 7 ms with 5,000 members before it.
 - After filling, before the load, ours uses more memory than Rust.
+
+## Licence
+
+Apache License 2.0, copyright 2026 Incubaid NV, Belgium: [LICENSE](LICENSE), [NOTICE](NOTICE).
