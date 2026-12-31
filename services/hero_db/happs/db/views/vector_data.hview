@@ -7,7 +7,7 @@ view vector_data "Vector Data"
 
 import "widgets/frame"
 
-use hero_db.vectordb
+use blood_db.vectordb
 
 state db: int = 0 route
 state name: string = "" route
@@ -19,19 +19,19 @@ state run_lookup: bool = false
 state ask_del_id: bool = false
 state ask_clear: bool = false
 
-query vlist = hero_db.vectordb.vector_list(req={db=db})
+query vlist = blood_db.vectordb.vector_list(req={db=db})
 let details = vlist.?value.?details.orValue([])
 let names = details.map(d, d.name)
 let eff_name = name != "" ? name : names.first().orValue("")
 let cur_meta = details.filter(d, d.name == eff_name).first().orValue({name="", dimensions=0, metric="cosine", size=0})
 
-query vinfo = hero_db.vectordb.vector_info(req={db=db, name=eff_name})
+query vinfo = blood_db.vectordb.vector_info(req={db=db, name=eff_name})
     when eff_name != ""
-query vlen = hero_db.vectordb.vector_len(req={db=db, name=eff_name})
+query vlen = blood_db.vectordb.vector_len(req={db=db, name=eff_name})
     when eff_name != ""
-query vexists = hero_db.vectordb.vector_exists(req={db=db, name=eff_name, id=lookup_id})
+query vexists = blood_db.vectordb.vector_exists(req={db=db, name=eff_name, id=lookup_id})
     when eff_name != "" && run_lookup
-query vget = hero_db.vectordb.vector_get(req={db=db, name=eff_name, id=lookup_id})
+query vget = blood_db.vectordb.vector_get(req={db=db, name=eff_name, id=lookup_id})
     when eff_name != "" && run_lookup
 
 let cleaned_vec = "[" + add_vec_txt.trim().replace("[", "").replace("]", "") + "]"
@@ -50,11 +50,11 @@ action refresh_vec() = local
         if run_lookup: reload vexists
         if run_lookup: reload vget
 
-action auto_build_after_write() = call hero_db.vectordb.vector_build(req={db=db, name=eff_name})
+action auto_build_after_write() = call blood_db.vectordb.vector_build(req={db=db, name=eff_name})
     on ok: refresh_vec()
     on err: refresh_vec()
 
-action insert_one() = call hero_db.vectordb.vector_add(req={db=db, name=eff_name, id=add_id, vector=parsed_vec})
+action insert_one() = call blood_db.vectordb.vector_add(req={db=db, name=eff_name, id=add_id, vector=parsed_vec})
     on ok
         set lookup_id = add_id
         set run_lookup = true
@@ -62,26 +62,26 @@ action insert_one() = call hero_db.vectordb.vector_add(req={db=db, name=eff_name
         auto_build_after_write()
     on err: toast error ("vector_add: " + err.message)
 
-action insert_batch() = call hero_db.vectordb.vector_add_multi(req={db=db, name=eff_name, items=batch_items})
+action insert_batch() = call blood_db.vectordb.vector_add_multi(req={db=db, name=eff_name, items=batch_items})
     on ok
         toast ok ("Batch inserted " + string(result) + " vector(s) into '" + eff_name + "'")
         auto_build_after_write()
     on err: toast error ("vector_add_multi: " + err.message)
 
-action rebuild_idx() = call hero_db.vectordb.vector_build(req={db=db, name=eff_name})
+action rebuild_idx() = call blood_db.vectordb.vector_build(req={db=db, name=eff_name})
     on ok
         refresh_vec()
         toast ok ("Rebuilt HNSW graph for '" + eff_name + "'")
     on err: toast error ("vector_build: " + err.message)
 
-action delete_vec() = call hero_db.vectordb.vector_del(req={db=db, name=eff_name, id=lookup_id})
+action delete_vec() = call blood_db.vectordb.vector_del(req={db=db, name=eff_name, id=lookup_id})
     on ok
         set ask_del_id = false
         refresh_vec()
         toast ok ("Deleted vector #" + string(lookup_id))
     on err: toast error ("vector_del: " + err.message)
 
-action clear_idx() = call hero_db.vectordb.vector_clear(req={db=db, name=eff_name})
+action clear_idx() = call blood_db.vectordb.vector_clear(req={db=db, name=eff_name})
     on ok
         set ask_clear = false
         refresh_vec()
@@ -120,7 +120,7 @@ DbFrame active="vector_data" db=db crumbs=[{label="Databases", to="main"}, {labe
 
         if vinfo.?value.orValue("") != ""
             Card title="HNSW Engine Info (vector_info)"
-                Code source=vinfo.?value.orValue("") lang="json"
+                Code vinfo.?value.orValue("") lang="json"
 
         Grid columns=2 min=320 gap=4
             Card title=("Insert / Upsert Vector (" + string(want_dims) + " floats required)")
@@ -152,7 +152,7 @@ DbFrame active="vector_data" db=db crumbs=[{label="Databases", to="main"}, {labe
                                 Pill ("Vector #" + string(lookup_id) + " found (" + string(size(vget.?value.?vector.orValue([]))) + "d)") tone="success"
                                 Button "Delete Vector" size=sm tone=danger icon="trash"
                                     on click: set ask_del_id = true
-                            Code source=json.encode(vget.?value.?vector.orValue([])) lang="json"
+                            Code json.encode(vget.?value.?vector.orValue([])) lang="json"
 
         Card title="Batch Insert Vectors (vector_add_multi)"
             Column gap=3

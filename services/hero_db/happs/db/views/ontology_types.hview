@@ -7,8 +7,8 @@ view ontology_types "Types & Reasoner"
 
 import "widgets/frame"
 
-use hero_db.ontologydb
-use hero_db.graphdb
+use blood_db.ontologydb
+use blood_db.graphdb
 
 state db: int = 0 route
 state name: string = "" route
@@ -17,15 +17,15 @@ state sel_concept: string = ""
 state find_q: string = ""
 state run_check: bool = false
 
-query olist = hero_db.ontologydb.ontology_list(req={db=db})
+query olist = blood_db.ontologydb.ontology_list(req={db=db})
 let avail = olist.?value.?ontologies.orValue([])
 let eff_name = name != "" ? name : avail.first().orValue("")
 
-query odoc = hero_db.ontologydb.ontology_get(req={db=db, name=eff_name})
+query odoc = blood_db.ontologydb.ontology_get(req={db=db, name=eff_name})
     when eff_name != ""
-query nscan = hero_db.graphdb.graph_node_scan(req={db=db, cursor=0, count=200})
+query nscan = blood_db.graphdb.graph_node_scan(req={db=db, cursor=0, count=200})
     when tab in ["individuals", "reasoner"] || run_check
-query escan = hero_db.graphdb.graph_edge_scan(req={db=db, cursor=0, count=300})
+query escan = blood_db.graphdb.graph_edge_scan(req={db=db, cursor=0, count=300})
     when tab == "reasoner" || run_check
 
 let concepts = odoc.?value.?concepts.orValue([])

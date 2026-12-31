@@ -5,9 +5,9 @@ CONTRACT = hero_db
 COMPAT_CMD = python3 compatibility_test/compare.py
 
 ##@ blood_db
-.PHONY: contract clients defaults performance
-contract: ## Copy the contract again from ../hero_db. Commit it by itself
-	@rsync -a --delete --exclude=/oschema ../hero_db/services/hero_db/ services/hero_db/
+.PHONY: contract clients defaults performance screens test-screens
+contract: ## Copy the contract again from ../hero_db, not the screens: those are ours. Commit it by itself
+	@rsync -a --delete --exclude=/oschema --exclude=/happs --exclude=/happs2 ../hero_db/services/hero_db/ services/hero_db/
 	@git status --short services
 
 clients: ## The calls that we make to hero_router, from its schema (only when it changed)
@@ -18,3 +18,10 @@ defaults: ## The ten ontologies that come with the program, from ../hero_db (onl
 
 performance: release ## Rust beside ours: writes target/performance.json
 	@python3 performance_test/measure.py
+
+screens: ## happs (for the Rust Navigator) is a copy of happs2: change it there, then this
+	@rsync -a --delete services/hero_db/happs2/ services/hero_db/happs/
+
+test-screens: ## Open every page of the screens, and use them, on the service that runs here. In database 991, which it deletes
+	@diff -r services/hero_db/happs2 services/hero_db/happs
+	@python3 integration_test/screens.py

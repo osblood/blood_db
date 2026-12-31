@@ -6,7 +6,7 @@ view graph_nodes "Graph Nodes"
 
 import "widgets/frame"
 
-use hero_db.graphdb
+use blood_db.graphdb
 
 state db: int = 0 route
 state cursor: int = 0
@@ -38,13 +38,13 @@ state purge_k: string = ""
 state purge_v: string = ""
 state ask_purge: bool = false
 
-query ncount = hero_db.graphdb.graph_node_count(req={db=db})
+query ncount = blood_db.graphdb.graph_node_count(req={db=db})
     refresh every 20s
-query nscan = hero_db.graphdb.graph_node_scan(req={db=db, cursor=cursor, count=page_cnt})
-query nfind = hero_db.graphdb.graph_node_find(req={db=db, node_type=pred_type.trim(), prop_key=pred_key.trim(), prop_op=(pred_key.trim() == "" ? "" : pred_op), prop_value=pred_val, prop_value2="", limit=100})
+query nscan = blood_db.graphdb.graph_node_scan(req={db=db, cursor=cursor, count=page_cnt})
+query nfind = blood_db.graphdb.graph_node_find(req={db=db, node_type=pred_type.trim(), prop_key=pred_key.trim(), prop_op=(pred_key.trim() == "" ? "" : pred_op), prop_value=pred_val, prop_value2="", limit=100})
     when pred_active
     debounce 300ms
-query ndetail = hero_db.graphdb.graph_node_get(req={db=db, node_id=sel_id})
+query ndetail = blood_db.graphdb.graph_node_get(req={db=db, node_id=sel_id})
     when sel_id >= 0
 
 let objs = nscan.?value.?objects.orValue([])
@@ -62,7 +62,7 @@ action refresh_nodes() = local
         if pred_active: reload nfind
         if sel_id >= 0: reload ndetail
 
-action create_one() = call hero_db.graphdb.graph_node_add(req={db=db, node_type=add_type.trim(), properties=single_props})
+action create_one() = call blood_db.graphdb.graph_node_add(req={db=db, node_type=add_type.trim(), properties=single_props})
     on ok
         set show_add = false
         set sel_id = result.node_id
@@ -70,14 +70,14 @@ action create_one() = call hero_db.graphdb.graph_node_add(req={db=db, node_type=
         toast ok ("Created node #" + string(result.node_id))
     on err: toast error ("graph_node_add: " + err.message)
 
-action create_many() = call hero_db.graphdb.graph_node_add_batch(req={db=db, nodes=batch_specs})
+action create_many() = call blood_db.graphdb.graph_node_add_batch(req={db=db, nodes=batch_specs})
     on ok
         set show_add = false
         refresh_nodes()
         toast ok ("Batch created " + string(size(result)) + " nodes")
     on err: toast error ("graph_node_add_batch: " + err.message)
 
-action set_prop() = call hero_db.graphdb.graph_node_set(req={db=db, node_id=sel_id, key=edit_k.trim(), value=edit_v})
+action set_prop() = call blood_db.graphdb.graph_node_set(req={db=db, node_id=sel_id, key=edit_k.trim(), value=edit_v})
     on ok
         set edit_k = ""
         set edit_v = ""
@@ -85,7 +85,7 @@ action set_prop() = call hero_db.graphdb.graph_node_set(req={db=db, node_id=sel_
         toast ok ("Saved property on node #" + string(sel_id))
     on err: toast error ("graph_node_set: " + err.message)
 
-action remove_node() = call hero_db.graphdb.graph_node_del(req={db=db, node_id=del_id})
+action remove_node() = call blood_db.graphdb.graph_node_del(req={db=db, node_id=del_id})
     on ok
         if sel_id == del_id: set sel_id = -1
         toast ok ("Deleted node #" + string(del_id) + " and " + string(result.edges_deleted) + " incident edge(s)")
@@ -93,7 +93,7 @@ action remove_node() = call hero_db.graphdb.graph_node_del(req={db=db, node_id=d
         refresh_nodes()
     on err: toast error ("graph_node_del: " + err.message)
 
-action run_purge() = call hero_db.graphdb.graph_node_purge_by_prop(req={db=db, node_type=purge_type.trim(), prop_key=purge_k.trim(), prop_value=purge_v})
+action run_purge() = call blood_db.graphdb.graph_node_purge_by_prop(req={db=db, node_type=purge_type.trim(), prop_key=purge_k.trim(), prop_value=purge_v})
     on ok
         set ask_purge = false
         set show_purge = false
@@ -123,14 +123,14 @@ DbFrame active="graph_nodes" db=db crumbs=[{label="Databases", to="main"}, {labe
     Card title="Predicate Finder (graph_node_find)"
         Row gap=2 align=end wrap=true
             Field "Node Type"
-                TextInput value<=>pred_type placeholder="e.g. Person (blank = any)"
+                TextInput value<=>pred_type placeholder="e.g. Person"
             Field "Property Key"
                 TextInput value<=>pred_key placeholder="e.g. role" mono=true
             Field "Op"
                 Select ["=", "!=", ">", "<"] value<=>pred_op width="90px"
             Field "Value"
                 TextInput value<=>pred_val placeholder="e.g. engineer"
-            Button "Find Matching IDs" icon="search"
+            Button "Find Matching IDs" icon="search" disabled=(pred_type.trim() == "")
                 on click
                     set pred_active = true
                     reload nfind
@@ -210,7 +210,7 @@ DbFrame active="graph_nodes" db=db crumbs=[{label="Databases", to="main"}, {labe
         on close: set show_purge = false
         Column gap=3
             Alert "Deletes every node matching this property predicate and its incident edges." tone="warning"
-            Field "Node Type (blank = all types)"
+            Field "Node Type (required)" error=(purge_type.trim() == "" ? "Nodes are found by their type." : "")
                 TextInput value<=>purge_type placeholder="Person"
             Field "Property Key (required)" error=(purge_k.trim() == "" ? "Property key is required." : "")
                 TextInput value<=>purge_k placeholder="my_tag" mono=true
@@ -219,7 +219,7 @@ DbFrame active="graph_nodes" db=db crumbs=[{label="Databases", to="main"}, {labe
         slot actions
             Button "Cancel"
                 on click: set show_purge = false
-            Button "Review Purge…" tone=danger disabled=(purge_k.trim() == "")
+            Button "Review Purge…" tone=danger disabled=(purge_k.trim() == "" || purge_type.trim() == "")
                 on click: set ask_purge = true
 
     Confirm ("Purge nodes where " + purge_k + " = '" + purge_v + "'?") open=ask_purge effect=("Permanently deletes all matching nodes in db " + string(db) + ".") object=[["Database", "db " + string(db)], ["Predicate", purge_k + "=" + purge_v]] verb="Purge Nodes" tone="danger"

@@ -1,12 +1,12 @@
 # Graph Edges Inspector & Batch Manager (DB-GRAPH-S03):
 # Directed edge scan, endpoint/predicate search (graph_edge_find), single and
-# batch edge creation with required-field validation, property editing, and delete.
+# batch edge creation with required-field validation, property editing, purge by property, and delete.
 
 view graph_edges "Graph Edges"
 
 import "widgets/frame"
 
-use hero_db.graphdb
+use blood_db.graphdb
 
 state db: int = 0 route
 state cursor: int = 0
@@ -33,14 +33,19 @@ state sel_id: int = -1
 state edit_k: string = ""
 state edit_v: string = ""
 state del_id: int = -1
+state show_purge: bool = false
+state purge_type: string = ""
+state purge_k: string = ""
+state purge_v: string = ""
+state ask_purge: bool = false
 
-query ecount = hero_db.graphdb.graph_edge_count(req={db=db})
+query ecount = blood_db.graphdb.graph_edge_count(req={db=db})
     refresh every 20s
-query escan = hero_db.graphdb.graph_edge_scan(req={db=db, cursor=cursor, count=page_cnt})
-query efind = hero_db.graphdb.graph_edge_find(req={db=db, edge_type=f_type.trim(), from=f_from, to=f_to, prop_key="", prop_op="", prop_value="", prop_value2="", limit=200})
+query escan = blood_db.graphdb.graph_edge_scan(req={db=db, cursor=cursor, count=page_cnt})
+query efind = blood_db.graphdb.graph_edge_find(req={db=db, edge_type=f_type.trim(), from=f_from, to=f_to, prop_key="", prop_op="", prop_value="", prop_value2="", limit=200})
     when f_active
     debounce 300ms
-query edetail = hero_db.graphdb.graph_edge_get(req={db=db, edge_id=sel_id})
+query edetail = blood_db.graphdb.graph_edge_get(req={db=db, edge_id=sel_id})
     when sel_id >= 0
 
 let objs = escan.?value.?objects.orValue([])
@@ -58,7 +63,7 @@ action refresh_edges() = local
         if f_active: reload efind
         if sel_id >= 0: reload edetail
 
-action create_one() = call hero_db.graphdb.graph_edge_add(req={db=db, edge_type=edge_type_in.trim(), from=from_in, to=to_in, properties=single_props})
+action create_one() = call blood_db.graphdb.graph_edge_add(req={db=db, edge_type=edge_type_in.trim(), from=from_in, to=to_in, properties=single_props})
     on ok
         set show_add = false
         set sel_id = result.edge_id
@@ -66,14 +71,14 @@ action create_one() = call hero_db.graphdb.graph_edge_add(req={db=db, edge_type=
         toast ok ("Created edge #" + string(result.edge_id))
     on err: toast error ("graph_edge_add: " + err.message)
 
-action create_many() = call hero_db.graphdb.graph_edge_add_batch(req={db=db, edges=batch_specs})
+action create_many() = call blood_db.graphdb.graph_edge_add_batch(req={db=db, edges=batch_specs})
     on ok
         set show_add = false
         refresh_edges()
         toast ok ("Batch created " + string(size(result)) + " edge(s)")
     on err: toast error ("graph_edge_add_batch: " + err.message)
 
-action set_prop() = call hero_db.graphdb.graph_edge_set(req={db=db, edge_id=sel_id, key=edit_k.trim(), value=edit_v})
+action set_prop() = call blood_db.graphdb.graph_edge_set(req={db=db, edge_id=sel_id, key=edit_k.trim(), value=edit_v})
     on ok
         set edit_k = ""
         set edit_v = ""
@@ -81,13 +86,22 @@ action set_prop() = call hero_db.graphdb.graph_edge_set(req={db=db, edge_id=sel_
         toast ok ("Saved property on edge #" + string(sel_id))
     on err: toast error ("graph_edge_set: " + err.message)
 
-action remove_edge() = call hero_db.graphdb.graph_edge_del(req={db=db, edge_id=del_id})
+action remove_edge() = call blood_db.graphdb.graph_edge_del(req={db=db, edge_id=del_id})
     on ok
         if sel_id == del_id: set sel_id = -1
         toast ok ("Deleted edge #" + string(del_id))
         set del_id = -1
         refresh_edges()
     on err: toast error ("graph_edge_del: " + err.message)
+
+action run_purge() = call blood_db.graphdb.graph_edge_purge_by_prop(req={db=db, edge_type=purge_type.trim(), prop_key=purge_k.trim(), prop_value=purge_v})
+    on ok
+        set ask_purge = false
+        set show_purge = false
+        set sel_id = -1
+        refresh_edges()
+        toast ok ("Purged " + string(result) + " matching edge(s)")
+    on err: toast error ("graph_edge_purge_by_prop: " + err.message)
 
 let dprops = edetail.?value.?properties.orValue({})
 let dprop_rows = dprops.map(k, [k, dprops[?k].orValue("")])
@@ -102,18 +116,21 @@ DbFrame active="graph_edges" db=db crumbs=[{label="Databases", to="main"}, {labe
         Row gap=2 align=center wrap=true
             Button "Open Graph Canvas"
                 on click: browse (db > 0 ? "graph?db=" + string(db) : "graph")
+            if db > 0
+                Button "Purge by Property…" tone=danger
+                    on click: set show_purge = true
             Button "Add Edge(s)" tone=primary icon="plus"
                 on click: set show_add = true
 
     Card title="Endpoint & Predicate Filter (graph_edge_find)"
         Row gap=2 align=end wrap=true
             Field "Edge Predicate"
-                TextInput value<=>f_type placeholder="e.g. knows (blank = any)" mono=true
+                TextInput value<=>f_type placeholder="e.g. knows" mono=true
             Field "Source Node (0 = any)"
                 NumberInput value<=>f_from min=0 step=1 width="140px"
             Field "Target Node (0 = any)"
                 NumberInput value<=>f_to min=0 step=1 width="140px"
-            Button "Filter Edges" icon="search"
+            Button "Filter Edges" icon="search" disabled=(f_type.trim() == "")
                 on click
                     set f_active = true
                     reload efind
@@ -197,3 +214,23 @@ DbFrame active="graph_edges" db=db crumbs=[{label="Databases", to="main"}, {labe
     Confirm ("Delete edge #" + string(del_id) + "?") open=(del_id >= 0) effect="Removes this directed edge without deleting its endpoint nodes." object=[["Database", "db " + string(db)], ["Edge ID", "#" + string(del_id)]] verb="Delete Edge" tone="danger"
         on cancel: set del_id = -1
         on confirm: remove_edge()
+
+    Modal "Purge Edges by Property" open=show_purge width=460
+        on close: set show_purge = false
+        Column gap=3
+            Alert "Deletes every edge matching this property predicate. The nodes at both ends stay." tone="warning"
+            Field "Edge Predicate (required)" error=(purge_type.trim() == "" ? "Edges are found by their predicate." : "")
+                TextInput value<=>purge_type placeholder="e.g. likes" mono=true
+            Field "Property Key (required)" error=(purge_k.trim() == "" ? "Property key is required." : "")
+                TextInput value<=>purge_k placeholder="e.g. source" mono=true
+            Field "Property Value"
+                TextInput value<=>purge_v placeholder="e.g. import"
+        slot actions
+            Button "Cancel"
+                on click: set show_purge = false
+            Button "Purge Matching Edges…" tone=danger disabled=(purge_k.trim() == "" || purge_type.trim() == "")
+                on click: set ask_purge = true
+
+    Confirm "Purge matching edges?" open=ask_purge effect="Permanently deletes all edges that match. It cannot be undone." object=[["Database", "db " + string(db)], ["Edge predicate", purge_type.trim()], ["Predicate", purge_k.trim() + " = " + purge_v]] verb="Purge Edges" tone="danger"
+        on cancel: set ask_purge = false
+        on confirm: run_purge()

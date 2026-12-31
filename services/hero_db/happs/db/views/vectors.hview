@@ -6,7 +6,7 @@ view vectors "Vector Indexes"
 
 import "widgets/frame"
 
-use hero_db.vectordb
+use blood_db.vectordb
 
 state db: int = 0 route
 state find_q: string = ""
@@ -18,13 +18,13 @@ state new_efc: int = 200
 state new_efs: int = 64
 state drop_target: string = ""
 
-query vlist = hero_db.vectordb.vector_list(req={db=db})
+query vlist = blood_db.vectordb.vector_list(req={db=db})
     refresh every 20s
 
 let rows = vlist.?value.?details.orValue([])
 let total_vecs = math.sum(rows.map(r, r.size))
 
-action create_idx() = call hero_db.vectordb.vector_create(req={db=db, name=new_name.trim(), dimensions=new_dims, metric=(new_metric == "euclidean" ? "euclidean" : new_metric == "manhattan" ? "manhattan" : "cosine"), ef_construction=new_efc, ef_search=new_efs})
+action create_idx() = call blood_db.vectordb.vector_create(req={db=db, name=new_name.trim(), dimensions=new_dims, metric=(new_metric == "euclidean" ? "euclidean" : new_metric == "manhattan" ? "manhattan" : "cosine"), ef_construction=new_efc, ef_search=new_efs})
     on ok
         set show_create = false
         reload vlist
@@ -32,13 +32,13 @@ action create_idx() = call hero_db.vectordb.vector_create(req={db=db, name=new_n
         set new_name = ""
     on err: toast error ("vector_create: " + err.message)
 
-action build_idx(n: string) = call hero_db.vectordb.vector_build(req={db=db, name=n})
+action build_idx(n: string) = call blood_db.vectordb.vector_build(req={db=db, name=n})
     on ok
         reload vlist
         toast ok ("Built HNSW graph for '" + n + "'")
     on err: toast error ("vector_build: " + err.message)
 
-action drop_idx() = call hero_db.vectordb.vector_drop(req={db=db, name=drop_target})
+action drop_idx() = call blood_db.vectordb.vector_drop(req={db=db, name=drop_target})
     on ok
         toast ok ("Dropped vector index '" + drop_target + "'")
         set drop_target = ""

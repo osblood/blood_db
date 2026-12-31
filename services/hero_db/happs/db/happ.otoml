@@ -1,17 +1,17 @@
 O:
 format = "hero.happ/1"
 name   = "db"
-id     = "hero.db"
-title  = "DB"
-line   = "Explore your Hero's key-value, graph and vector data."
+id     = "hero.blood_db"
+title  = "Database"
+line   = "The keys, graphs, ontologies and vectors of this Hero: look, change, search and measure."
 stage  = "test"
 entry  = "views/main.hview"
 icon   = "database"
 group  = "Platform"
 
 [needs]
-services = ["hero_db", "hero_router"]
-rpc      = ["hero_db.kvs.*", "hero_db.graphdb.*", "hero_db.ontologydb.*", "hero_db.vectordb.*", "hero_db.system.*", "hero_router.remoting.*"]
+services = ["blood_db", "hero_router"]
+rpc      = ["blood_db.kvs.*", "blood_db.graphdb.*", "blood_db.ontologydb.*", "blood_db.vectordb.*", "blood_db.system.*", "hero_router.remoting.*"]
 streams  = []
 store_mb = 2
 

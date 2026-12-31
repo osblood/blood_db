@@ -8,7 +8,7 @@ view cli "Redis CLI"
 
 import "widgets/frame"
 
-use hero_db.kvs
+use blood_db.kvs
 
 state db: int = 0 route
 state prefill: string = "" route
@@ -25,7 +25,7 @@ let is_flushall = upper.startsWith("FLUSHALL")
 let is_flushdb = upper.startsWith("FLUSHDB") || upper.startsWith("GRAPH.CLEAR")
 let blocked_cmd = is_shutdown || is_flushall || (is_flushdb && db == 0)
 
-action send_cmd(raw_c: string) = call hero_db.kvs.redis_exec(req={db=db, command=raw_c})
+action send_cmd(raw_c: string) = call blood_db.kvs.redis_exec(req={db=db, command=raw_c})
     on ok
         set history_log = ([{seq=seq_counter, db_num=db, cmd=raw_c, out=(result.display != "" ? result.display : result.result), ms=result.elapsed_ms, err=result.error}] + history_log).slice(0, math.least(100, size(history_log) + 1))
         set seq_counter = seq_counter + 1

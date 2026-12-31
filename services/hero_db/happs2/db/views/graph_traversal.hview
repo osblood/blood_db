@@ -7,8 +7,8 @@ view graph_traversal "Traversal & Queries"
 
 import "widgets/frame"
 
-use hero_db.graphdb
-use hero_db.kvs
+use blood_db.graphdb
+use blood_db.kvs
 
 state db: int = 0 route
 state tab: string = "path" route
@@ -41,11 +41,11 @@ state sparql_out: string = ""
 state sparql_ms: int = -1
 state sparql_err: bool = false
 
-query qpath = hero_db.graphdb.graph_path(req={db=db, from=path_from, to=path_to, max_depth=path_max, edge_type=path_edge_type.trim()})
+query qpath = blood_db.graphdb.graph_path(req={db=db, from=path_from, to=path_to, max_depth=path_max, edge_type=path_edge_type.trim()})
     when run_path
-query qtrav = hero_db.graphdb.graph_traverse(req={db=db, node_id=trav_start, direction=(trav_dir == "in" ? "in" : trav_dir == "out" ? "out" : "both"), depth=trav_depth, edge_type=trav_edge_type.trim(), limit=trav_limit})
+query qtrav = blood_db.graphdb.graph_traverse(req={db=db, node_id=trav_start, direction=(trav_dir == "in" ? "in" : trav_dir == "out" ? "out" : "both"), depth=trav_depth, edge_type=trav_edge_type.trim(), limit=trav_limit})
     when run_trav
-query qnbrs = hero_db.graphdb.graph_neighbors(req={db=db, node_id=trav_start, direction=(trav_dir == "in" ? "in" : trav_dir == "out" ? "out" : "both"), edge_type=trav_edge_type.trim(), limit=trav_limit})
+query qnbrs = blood_db.graphdb.graph_neighbors(req={db=db, node_id=trav_start, direction=(trav_dir == "in" ? "in" : trav_dir == "out" ? "out" : "both"), edge_type=trav_edge_type.trim(), limit=trav_limit})
     when run_trav
 
 fn is_cypher_mutating(q: string) -> bool = q.upperAscii().contains("CREATE ") || q.upperAscii().contains("MERGE ") || q.upperAscii().contains("DELETE ") || q.upperAscii().contains("DETACH ") || q.upperAscii().contains("SET ") || q.upperAscii().contains("REMOVE ") || q.upperAscii().contains("DROP ")
@@ -54,7 +54,7 @@ let cypher_mut = is_cypher_mutating(cypher_txt)
 let path_raw = qpath.?value.orValue("")
 let no_path = run_path && !qpath.loading && (path_raw == "" || path_raw == "[]" || path_raw == "null")
 
-action exec_cypher() = call hero_db.kvs.redis_exec(req={db=db, command="GRAPH.QUERY default " + json.encode(cypher_txt.trim())})
+action exec_cypher() = call blood_db.kvs.redis_exec(req={db=db, command="GRAPH.QUERY default " + json.encode(cypher_txt.trim())})
     on ok
         set ask_cypher_mut = false
         set cypher_out = result.display != "" ? result.display : result.result
@@ -65,7 +65,7 @@ action exec_cypher() = call hero_db.kvs.redis_exec(req={db=db, command="GRAPH.QU
         set cypher_out = err.message
         set cypher_err = true
 
-action exec_sparql() = call hero_db.kvs.redis_exec(req={db=db, command="SPARQL.QUERY " + json.encode(sparql_txt.trim())})
+action exec_sparql() = call blood_db.kvs.redis_exec(req={db=db, command="SPARQL.QUERY " + json.encode(sparql_txt.trim())})
     on ok
         set sparql_out = result.display != "" ? result.display : result.result
         set sparql_ms = result.elapsed_ms
@@ -108,7 +108,7 @@ DbFrame active="graph_traversal" db=db crumbs=[{label="Databases", to="main"}, {
                     else
                         Column gap=2
                             Pill ("Path found between #" + string(path_from) + " and #" + string(path_to)) tone="success"
-                            Code source=path_raw lang="json"
+                            Code path_raw lang="json"
 
         Tab "Multi-Hop BFS Traversal" value="traverse"
             Column gap=4
@@ -138,7 +138,7 @@ DbFrame active="graph_traversal" db=db crumbs=[{label="Databases", to="main"}, {
                                 empty
                                     Note "No immediate neighbors in the selected direction."
                         Card title="Ordered Multi-Hop Steps"
-                            Code source=qtrav.?value.?steps.orValue("[]") lang="json"
+                            Code qtrav.?value.?steps.orValue("[]") lang="json"
 
         Tab "Cypher Query" value="cypher"
             Column gap=4

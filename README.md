@@ -32,6 +32,17 @@ All 129 methods of the contract are written, and all commands of `command_exec`.
 
 `hdb --redis` listens on `~/hero/var/sockets/local/blood_db_redis/resp.sock` and on 127.0.0.1:6378. Options: `--bind=ADDRESS --port=N --no-tcp --max-connections=N`. There is no password: whoever reaches it can read and change everything.
 
+## Screens
+
+The program carries the happ `db`, 24 screens: databases, keys, each type, graph, ontologies, vectors, a command line, measuring, and the system. Open it from *Marketplace* in the Navigator, or with
+
+```bash
+hnav --app blood_db/db                                  # from the running program
+hnav --app services/hero_db/happs2/db                   # from this folder, while you change it
+```
+
+The screens came from `hero_db` and are ours now: change them in `happs2/db`, then `make screens` copies them to `happs`, for the Rust Navigator. `make contract` leaves them alone. The happ `memory` of `hero_db` is not here: it is the face of `hero_memory`.
+
 ## Settings
 
 Secrets of the Hero, read at the start from `hero_router`: `HERO_DB_STORAGE_ENGINE`, `HERO_DB_KV_SEPARATION`, `HERO_DB_DURABILITY_WINDOW_WRITES` (100) and `HERO_DB_DURABILITY_WINDOW_MS` (100). **When the machine itself goes down, the writes of the last window can be lost**, as with the Rust one.
@@ -57,6 +68,7 @@ Secrets of the Hero, read at the start from `hero_router`: `HERO_DB_STORAGE_ENGI
 | | |
 |---|---|
 | `make check` | the unit tests and lint |
+| `make test-screens` | every page opened on data of all kinds, and six of them used by click and key. In database 991, which it deletes |
 | `make test-integration` | the installed service: stop, restart, kill -9, 32 callers at once, the Redis server. In database 990, which it deletes |
 | `make test-compat` | the same calls to the Rust one and ours, each in a container; `compare.py --random 40000` for more random commands. It needs the Rust programs: `lab_rust build . --release --package hero_db_server,hero_db_redis` in `../hero_db` |
 | `make performance` | both in turn, in containers |
@@ -77,7 +89,6 @@ On purpose:
 
 Not there:
 
-- the screens of `hero_db_ui`;
 - reading the files of the Rust one, or moving its data over (not needed);
 - encryption of the files. The Rust one has it switched off too, and also refuses to make an encrypted database.
 

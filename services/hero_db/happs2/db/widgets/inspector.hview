@@ -2,25 +2,27 @@
 # Inspects key type, TTL, secret masking (UI-R09), type-aware value preview,
 # TTL setting (EXPIRE), deep-link routing to type editors, and safe deletion.
 
-use hero_db.kvs
+use blood_db.kvs
 
 component KeyPickerBar(db: int = 0, want_type: string = "string", placeholder: string = "Enter or choose a key…")
     bind key_name: string
     event reload_key()
     state draft: string = ""
-    query scanned = hero_db.kvs.redis_scan(req={db=db, cursor="0", pattern="*", count=80})
+    query scanned = blood_db.kvs.redis_scan(req={db=db, cursor="0", pattern="*", count=80})
     # Kept current: a Save in the editor under this bar makes the key, and the
     # bar said "type: none · not yet created" until Load Key (17 Dec).
-    query ktype = hero_db.kvs.redis_key_type(req={db=db, key=key_name})
+    query ktype = blood_db.kvs.redis_key_type(req={db=db, key=key_name})
         when key_name != ""
         refresh every 3s
-    query kttl = hero_db.kvs.redis_ttl(req={db=db, key=key_name})
+    query kttl = blood_db.kvs.redis_ttl(req={db=db, key=key_name})
         when key_name != ""
         refresh every 3s
 
     let key_opts = [""] + scanned.?value.?keys.orValue([])
     let actual_type = string(ktype.?value.orValue("none"))
-    let ttl_val = kttl.?value.orValue(-2)
+    # -2 is also the answer for a key that is there and cannot expire.
+    let ttl_raw = kttl.?value.orValue(-2)
+    let ttl_val = ttl_raw == -2 && actual_type != "none" ? -1 : ttl_raw
     let wrong_type = key_name != "" && actual_type != "none" && want_type != "" && actual_type != want_type && !(want_type == "set_or_zset" && actual_type in ["set", "zset"])
 
     Card title="Target Key"
@@ -71,27 +73,28 @@ component KeyInspector(db: int = 0, key_name: string = "", open: bool = false)
 
     let active = open && key_name != ""
 
-    query ktype = hero_db.kvs.redis_key_type(req={db=db, key=key_name})
+    query ktype = blood_db.kvs.redis_key_type(req={db=db, key=key_name})
         when active
-    query kttl = hero_db.kvs.redis_ttl(req={db=db, key=key_name})
+    query kttl = blood_db.kvs.redis_ttl(req={db=db, key=key_name})
         when active
-    query sget = hero_db.kvs.redis_get(req={db=db, key=key_name})
+    query sget = blood_db.kvs.redis_get(req={db=db, key=key_name})
         when active && ktype.?value.orValue("none") == "string"
-    query hall = hero_db.kvs.redis_hgetall(req={db=db, key=key_name})
+    query hall = blood_db.kvs.redis_hgetall(req={db=db, key=key_name})
         when active && ktype.?value.orValue("none") == "hash"
-    query lvals = hero_db.kvs.redis_lrange(req={db=db, key=key_name, start=0, stop=19})
+    query lvals = blood_db.kvs.redis_lrange(req={db=db, key=key_name, start=0, stop=19})
         when active && ktype.?value.orValue("none") == "list"
-    query smems = hero_db.kvs.redis_smembers(req={db=db, key=key_name})
+    query smems = blood_db.kvs.redis_smembers(req={db=db, key=key_name})
         when active && ktype.?value.orValue("none") == "set"
-    query zmems = hero_db.kvs.redis_zrange(req={db=db, key=key_name, start=0, stop=19})
+    query zmems = blood_db.kvs.redis_zrange(req={db=db, key=key_name, start=0, stop=19})
         when active && ktype.?value.orValue("none") == "zset"
-    query sents = hero_db.kvs.stream_range(req={db=db, key=key_name, start="-", end="+", count=10})
+    query sents = blood_db.kvs.stream_range(req={db=db, key=key_name, start="-", end="+", count=10})
         when active && ktype.?value.orValue("none") == "stream"
 
     fn is_secret_name(n: string) -> bool = n.lowerAscii().contains("secret") || n.lowerAscii().contains("password") || n.lowerAscii().contains("passwd") || n.lowerAscii().contains("token") || n.lowerAscii().contains("api_key") || n.lowerAscii().contains("apikey") || n.lowerAscii().contains("private_key") || n.lowerAscii().contains("credential")
 
     let kt = string(ktype.?value.orValue("none"))
-    let ttl = kttl.?value.orValue(-2)
+    let ttl_raw = kttl.?value.orValue(-2)
+    let ttl = ttl_raw == -2 && kt != "none" ? -1 : ttl_raw
     let secret = is_secret_name(key_name)
     let str_val = sget.?value.?value.orValue("")
     let hash_map = hall.?value.?fields.orValue({})
@@ -102,14 +105,14 @@ component KeyInspector(db: int = 0, key_name: string = "", open: bool = false)
     let stream_rows = sents.?value.?entries.orValue([])
     let editor_route = (kt == "hash" ? "hashes" : kt == "list" ? "lists" : kt in ["set", "zset"] ? "sets" : kt == "stream" ? "streams" : "strings") + "?key=" + key_name + (db > 0 ? "&db=" + string(db) : "")
 
-    action apply_ttl() = call hero_db.kvs.redis_expire(req={db=db, key=key_name, seconds=ttl_secs})
+    action apply_ttl() = call blood_db.kvs.redis_expire(req={db=db, key=key_name, seconds=ttl_secs})
         on ok
             reload kttl
             emit updated()
             toast ok (result ? "TTL set to " + string(ttl_secs) + "s on " + key_name : "Key not found for EXPIRE")
         on err: toast error ("redis_expire: " + err.message)
 
-    action save_str() = call hero_db.kvs.redis_set(req={db=db, key=key_name, value=edit_val})
+    action save_str() = call blood_db.kvs.redis_set(req={db=db, key=key_name, value=edit_val})
         on ok
             set edit_dirty = false
             reload sget
@@ -117,7 +120,7 @@ component KeyInspector(db: int = 0, key_name: string = "", open: bool = false)
             toast ok ("Saved string key " + key_name)
         on err: toast error ("redis_set: " + err.message)
 
-    action remove_key() = call hero_db.kvs.redis_del(req={db=db, key=key_name})
+    action remove_key() = call blood_db.kvs.redis_del(req={db=db, key=key_name})
         on ok
             set ask_del = false
             toast ok ("Deleted key " + key_name)
@@ -138,7 +141,8 @@ component KeyInspector(db: int = 0, key_name: string = "", open: bool = false)
 
                 KeyValue [["Database", "db " + string(db)], ["Key", key_name], ["Data Type", kt], ["TTL Status", ttl == -1 ? "Persistent (no expiry)" : ttl == -2 ? "Key does not exist" : string(ttl) + " seconds remaining"]]
 
-                if kt != "none"
+                # Only a string can expire.
+                if kt == "string"
                     Card title="Expiration (TTL)"
                         Row gap=2 align=end wrap=true
                             Field "Seconds until expiry"
@@ -152,7 +156,7 @@ component KeyInspector(db: int = 0, key_name: string = "", open: bool = false)
                             if secret
                                 Masked value=str_val
                             else
-                                Code source=str_val lang=(str_val.trim().startsWith("{") || str_val.trim().startsWith("[") ? "json" : "plain")
+                                Code str_val lang=(str_val.trim().startsWith("{") || str_val.trim().startsWith("[") ? "json" : "plain")
                                 CopyButton str_val label="Copy value" size="sm"
                             Divider
                             Field "Quick update string value"

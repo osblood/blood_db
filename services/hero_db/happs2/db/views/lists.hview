@@ -7,7 +7,7 @@ view lists "Lists"
 import "widgets/frame"
 import "widgets/inspector"
 
-use hero_db.kvs
+use blood_db.kvs
 
 state db: int = 0 route
 state key: string = "" route
@@ -23,11 +23,11 @@ state find_q: string = ""
 
 let has_key = key.trim() != ""
 
-query ktype = hero_db.kvs.redis_key_type(req={db=db, key=key})
+query ktype = blood_db.kvs.redis_key_type(req={db=db, key=key})
     when has_key
-query llen = hero_db.kvs.redis_llen(req={db=db, key=key})
+query llen = blood_db.kvs.redis_llen(req={db=db, key=key})
     when has_key && ktype.?value.orValue("none") == "list"
-query lslice = hero_db.kvs.redis_lrange(req={db=db, key=key, start=slice_start, stop=slice_stop})
+query lslice = blood_db.kvs.redis_lrange(req={db=db, key=key, start=slice_start, stop=slice_stop})
     when has_key && ktype.?value.orValue("list") in ["list", "none"]
 
 let raw_vals = lslice.?value.?values.orValue([])
@@ -40,42 +40,42 @@ action refresh_list() = local
         reload llen
         reload lslice
 
-action do_lpush() = call hero_db.kvs.redis_lpush(req={db=db, key=key, value=push_val})
+action do_lpush() = call blood_db.kvs.redis_lpush(req={db=db, key=key, value=push_val})
     on ok
         set push_val = ""
         refresh_list()
         toast ok ("LPUSH → length " + string(result))
     on err: toast error ("redis_lpush: " + err.message)
 
-action do_rpush() = call hero_db.kvs.redis_rpush(req={db=db, key=key, value=push_val})
+action do_rpush() = call blood_db.kvs.redis_rpush(req={db=db, key=key, value=push_val})
     on ok
         set push_val = ""
         refresh_list()
         toast ok ("RPUSH → length " + string(result))
     on err: toast error ("redis_rpush: " + err.message)
 
-action do_lpop() = call hero_db.kvs.redis_lpop(req={db=db, key=key})
+action do_lpop() = call blood_db.kvs.redis_lpop(req={db=db, key=key})
     on ok
         set last_popped = "LPOP: " + result
         refresh_list()
         toast info ("LPOP popped: " + result)
     on err: toast error ("redis_lpop: " + err.message)
 
-action do_rpop() = call hero_db.kvs.redis_rpop(req={db=db, key=key})
+action do_rpop() = call blood_db.kvs.redis_rpop(req={db=db, key=key})
     on ok
         set last_popped = "RPOP: " + result
         refresh_list()
         toast info ("RPOP popped: " + result)
     on err: toast error ("redis_rpop: " + err.message)
 
-action do_lset() = call hero_db.kvs.redis_lset(req={db=db, key=key, index=edit_idx, value=edit_val})
+action do_lset() = call blood_db.kvs.redis_lset(req={db=db, key=key, index=edit_idx, value=edit_val})
     on ok
         toast ok ("LSET updated index #" + string(edit_idx))
         set edit_idx = -1
         refresh_list()
     on err: toast error ("redis_lset: " + err.message)
 
-action do_lrem() = call hero_db.kvs.redis_lrem(req={db=db, key=key, count=rem_cnt, value=rem_val})
+action do_lrem() = call blood_db.kvs.redis_lrem(req={db=db, key=key, count=rem_cnt, value=rem_val})
     confirm {title="Remove these values from the list?", effect=(rem_cnt == 0 ? "Every element equal to the value is removed from " + key + ". This cannot be undone." : "Up to " + string(rem_cnt) + " elements equal to the value are removed from " + key + ". This cannot be undone."), object=[["Value", rem_val]], verb="Remove"}
     on ok
         toast ok ("LREM removed " + string(result) + " matching elements")

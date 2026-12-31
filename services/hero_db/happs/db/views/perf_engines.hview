@@ -6,10 +6,10 @@ view perf_engines "Graph & Vector Bench"
 
 import "widgets/frame"
 
-use hero_db.graphdb
-use hero_db.vectordb
-use hero_db.kvs
-use hero_db.system
+use blood_db.graphdb
+use blood_db.vectordb
+use blood_db.kvs
+use blood_db.system
 
 state db: int = 0 route
 state node_n: int = 25
@@ -23,40 +23,40 @@ let bench_nodes = lists.range(node_n).map(i, {node_type="BenchNode", properties=
 let bench_edges = size(created_node_ids) >= 2 ? lists.range(size(created_node_ids) - 1).map(i, {edge_type="links_to", from=created_node_ids.slice(i, i + 1).first().orValue(0), to=created_node_ids.slice(i + 1, i + 2).first().orValue(0), properties=[{key="bench", value="1"}]}) : [{edge_type="links_to", from=0, to=0, properties=[{key="bench", value="1"}]}].filter(x, false)
 let bench_vecs = lists.range(20).map(i, {id=1000 + i, vector=lists.range(vec_dims).map(d, double((i + d + 1) % 7) * 0.125)})
 
-action switch_scratch() = call hero_db.kvs.database_create(req={db=938, encrypted=true})
+action switch_scratch() = call blood_db.kvs.database_create(req={db=938, encrypted=true})
     on ok
         set db = result
         toast ok ("Selected isolated benchmark database db " + string(result))
     on err: set db = 938
 
-action run_graph_edges() = call hero_db.graphdb.graph_edge_add_batch(req={db=db, edges=bench_edges})
+action run_graph_edges() = call blood_db.graphdb.graph_edge_add_batch(req={db=db, edges=bench_edges})
     on ok
         set graph_status = "Inserted " + string(size(created_node_ids)) + " nodes and " + string(size(result)) + " directed edges in db " + string(db)
         toast ok graph_status
     on err: toast error ("graph_edge_add_batch: " + err.message)
 
-action run_graph_bench() = call hero_db.graphdb.graph_node_add_batch(req={db=db, nodes=bench_nodes})
+action run_graph_bench() = call blood_db.graphdb.graph_node_add_batch(req={db=db, nodes=bench_nodes})
     on ok
         set created_node_ids = result
         set graph_status = "Inserted " + string(size(result)) + " batch nodes"
         if size(result) >= 2: run_graph_edges()
     on err: toast error ("graph_node_add_batch: " + err.message)
 
-action build_bench_hnsw() = call hero_db.vectordb.vector_build(req={db=db, name="test_db_bench_hnsw"})
+action build_bench_hnsw() = call blood_db.vectordb.vector_build(req={db=db, name="test_db_bench_hnsw"})
     on ok
         set vec_status = "Created index 'test_db_bench_hnsw' (" + string(vec_dims) + "d), inserted 20 vectors, and built HNSW graph"
         toast ok vec_status
     on err: toast error ("vector_build: " + err.message)
 
-action fill_bench_hnsw() = call hero_db.vectordb.vector_add_multi(req={db=db, name="test_db_bench_hnsw", items=bench_vecs})
+action fill_bench_hnsw() = call blood_db.vectordb.vector_add_multi(req={db=db, name="test_db_bench_hnsw", items=bench_vecs})
     on ok: build_bench_hnsw()
     on err: toast error ("vector_add_multi: " + err.message)
 
-action run_vec_bench() = call hero_db.vectordb.vector_create(req={db=db, name="test_db_bench_hnsw", dimensions=vec_dims, metric="cosine", ef_construction=100, ef_search=64})
+action run_vec_bench() = call blood_db.vectordb.vector_create(req={db=db, name="test_db_bench_hnsw", dimensions=vec_dims, metric="cosine", ef_construction=100, ef_search=64})
     on ok: fill_bench_hnsw()
     on err: fill_bench_hnsw()
 
-action clean_bench() = call hero_db.system.server_flushdb(req={db=db})
+action clean_bench() = call blood_db.system.server_flushdb(req={db=db})
     confirm {title="Flush db " + string(db) + "?", effect="Every key, graph node and vector index in db " + string(db) + " is erased, not only the benchmark data.", object=[["Database", "db " + string(db)]], verb="Flush", tone="danger"}
     on ok
         set graph_status = ""

@@ -7,7 +7,7 @@ view vector_search "Similarity Search"
 
 import "widgets/frame"
 
-use hero_db.vectordb
+use blood_db.vectordb
 
 state db: int = 0 route
 state name: string = "" route
@@ -18,7 +18,7 @@ state top_k: int = 10
 state ef_search: int = 64
 state executed: bool = false
 
-query vlist = hero_db.vectordb.vector_list(req={db=db})
+query vlist = blood_db.vectordb.vector_list(req={db=db})
 let details = vlist.?value.?details.orValue([])
 let names = details.map(d, d.name)
 let eff_name = name != "" ? name : names.first().orValue("")
@@ -29,9 +29,9 @@ let qvec = json.decode(cleaned, [number]).orValue([])
 let want_dims = cur_meta.dimensions
 let vec_ok = size(qvec) > 0 && (want_dims == 0 || size(qvec) == want_dims)
 
-query q_by_vec = hero_db.vectordb.vector_search(req={db=db, name=eff_name, vector=qvec, k=top_k, ef_search=ef_search})
+query q_by_vec = blood_db.vectordb.vector_search(req={db=db, name=eff_name, vector=qvec, k=top_k, ef_search=ef_search})
     when executed && mode == "vector" && eff_name != "" && vec_ok
-query q_by_id = hero_db.vectordb.vector_search_by_id(req={db=db, name=eff_name, id=seed_id, k=top_k})
+query q_by_id = blood_db.vectordb.vector_search_by_id(req={db=db, name=eff_name, id=seed_id, k=top_k})
     when executed && mode == "id" && eff_name != ""
 
 let raw_hits = mode == "vector" ? q_by_vec.?value.?results.orValue([]) : q_by_id.?value.?results.orValue([])
@@ -87,7 +87,7 @@ DbFrame active="vector_search" db=db crumbs=[{label="Databases", to="main"}, {la
             elif q_by_vec.loading || q_by_id.loading
                 Skeleton rows=4
             elif mode == "id" && q_by_id.?error.hasValue()
-                LoadError of=q_by_id title="Similarity search by ID failed" method="hero_db.vectordb.vector_search_by_id" retry=true
+                LoadError of=q_by_id title="Similarity search by ID failed" method="blood_db.vectordb.vector_search_by_id" retry=true
                     on retry: reload q_by_id
             elif size(hit_rows) == 0
                 EmptyState "No nearest neighbors returned (collection may be empty or unbuilt)." icon="search"
