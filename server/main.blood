@@ -3,8 +3,12 @@
 namespace db
 
 pub const NAME: str = "blood_db"
+/// The Rust service. A program file of this name takes its place: `make take-over`.
+priv const RUST: str = "hero_db"
+/// The name that the service has here. What it stores is in the folder of NAME, whichever it is.
+priv fn name_here() -> str needs { std.sys.Process, std.sys.Env, std.sys.Fs } { command_line.name_here(RUST, NAME) }
 pub const VERSION: str = "0.1.0"
-priv const ABOUT: str = "Keep data as keys, graphs, vectors and ontologies"
+priv const ABOUT: str = "Keep data as keys, graphs, vectors and ontologies. hero_db, written in Blood"
 
 priv const OWN: str = "
   [-n N] COMMAND ..    one command on database N (0), as with Redis: hdb SET greeting hello
@@ -91,9 +95,9 @@ priv fn serve(about: command_line.About) -> u8
     needs { std.sys.Signals, std.sys.Env, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Process, std.sys.Stdio, std.tasks.Tasks }
 {
     let folder = "${std.sys.Env.var("PATH_VAR") ?? "${std.sys.Env.var("HOME") ?? ""}/hero/var"}/$NAME"
-    let server = rpcbin.Server { path: rpcbin.socket_of(NAME), router: rpcbin.router(), service: NAME, version: VERSION, commit: about.commit_bytes(), methods: rpc_methods(NAME), carried: about.carried.clone() }
+    let server = rpcbin.Server { path: rpcbin.socket_of(about.name), router: rpcbin.router(), service: about.name.clone(), version: VERSION, commit: about.commit_bytes(), methods: rpc_methods(about.name), carried: about.carried.clone() }
     try {
-        let options = db.settings.load(NAME)?
+        let options = db.settings.load(about.name)?
         std.sys.Fs.make_dir_all(folder)?
         let all = database.Databases.new(folder, options, VERSION, std.sys.Process.pid().to_u64(), std.sys.Clock.now(), now_ms())
         defer database.Databases.close_quiet(move all)
@@ -110,7 +114,7 @@ priv fn serve(about: command_line.About) -> u8
 }
 
 /// `[-n N] COMMAND ..`: one command, to the server that runs.
-priv fn call(args: Vec<str>) -> u8 needs { std.sys.Net, std.sys.Env, std.sys.Stdio } {
+priv fn call(args: Vec<str>) -> u8 needs { std.sys.Net, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Fs } {
     let (words, number): (Vec<str>, u32) = (args.clone(), 0)
     if args.len() > 1 && args[0] == "-n" {
         let Some(n) = numbers.natural_of(args[1]) else { return command_line.wrong_command(NAME) }
@@ -120,7 +124,7 @@ priv fn call(args: Vec<str>) -> u8 needs { std.sys.Net, std.sys.Env, std.sys.Std
     }
     if words.is_empty() || words[0].starts_with("-") { return command_line.wrong_command(NAME) }
     try {
-        let peer = command_line.connect(NAME)?
+        let peer = command_line.connect(name_here())?
         defer { command_line.disconnect(peer) ?? () }
         let got = provide { db.kvs.KvsApi.Remote(peer) } {
             db.kvs.KvsApi.command_exec(db.kvs.CommandExecReq { db: number, argv: [rpcbin.Bin { bytes: std.bytes.of_str(w) } for w in words] })?
@@ -133,7 +137,7 @@ priv fn call(args: Vec<str>) -> u8 needs { std.sys.Net, std.sys.Env, std.sys.Std
 }
 
 /// The options of `--redis`. None: one of them is wrong.
-priv fn redis_places(args: Vec<str>) -> Option<db.redis.Places> needs { std.sys.Env } {
+priv fn redis_places(args: Vec<str>) -> Option<db.redis.Places> needs { std.sys.Env, std.sys.Process, std.sys.Fs } {
     let (address, port, tcp): (str, u64, bool) = ("127.0.0.1", 6378, true)
     let most: u64 = 1024
     for i in 1..args.len() {
@@ -148,19 +152,19 @@ priv fn redis_places(args: Vec<str>) -> Option<db.redis.Places> needs { std.sys.
     if port == 0 || port > 65535 || most == 0 { return .None }
     let addr: Option<std.sys.SocketAddr> = try std.sys.SocketAddr.parse_ip(address, port.to_u16())
     if tcp && addr is .None { return .None }
-    .Some(db.redis.Places { socket: rpcbin.socket_of("${NAME}_redis").replace("rpc_bin.sock", "resp.sock"), tcp: if tcp { addr } else { .None }, most })
+    .Some(db.redis.Places { socket: rpcbin.socket_of("${name_here()}_redis").replace("rpc_bin.sock", "resp.sock"), tcp: if tcp { addr } else { .None }, most })
 }
 
-priv fn redis(at: db.redis.Places) -> u8
+priv fn redis(at: db.redis.Places, name: str) -> u8
     needs { std.sys.Env, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks }
 {
     try {
         let watcher = rpcbin.stop_signals()?
         defer { std.sys.Signals.close(move watcher) ?? () }
         let router = rpcbin.router()
-        let session: std.sync.Mutex<Vec<u8>> = std.sync.Mutex.new(db.redis.open_session(router, NAME)?)
+        let session: std.sync.Mutex<Vec<u8>> = std.sync.Mutex.new(db.redis.open_session(router, name)?)
         defer { let _ = std.sync.Mutex.into_inner(move session) }
-        for_programs(at, router, session, watcher)?
+        for_programs(at, name, router, session, watcher)?
         0
     } catch {
         rpcbin.Fault { text, .. } => { std.sys.Stdio.eprintln("$NAME: $text"); 1 },
@@ -168,24 +172,27 @@ priv fn redis(at: db.redis.Places) -> u8
     }
 }
 
-priv fn for_programs(at: db.redis.Places, router: rpcbin.Peer, session: std.sync.Mutex<Vec<u8>>, watcher: std.sys.SignalWatcher)
+priv fn for_programs(at: db.redis.Places, name: str, router: rpcbin.Peer, session: std.sync.Mutex<Vec<u8>>, watcher: std.sys.SignalWatcher)
     needs { std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError }
 {
-    provide { db.redis.Backend.Service(router, NAME, session) } { db.redis.serve(at, watcher)? }
+    provide { db.redis.Backend.Service(router, name, session) } { db.redis.serve(at, watcher)? }
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.tasks.PoolTasks } {
+    provide { std.sys.Host, std.tasks.PoolTasks, mac_proc.MacProcSys } { provide { mac_proc.Proc } {
         let args = std.os.args()
         // All of services/hero_db is in this program: see gen/carried.blood.
         let about = about(provide { Inside } { carried() })
+        about.name = name_here()
+        if command_line.is_second(RUST, NAME, args) { return 2 }
+        if command_line.is_in_place_of(RUST) && args == ["--info"] { return command_line.say_lab_info(RUST, NAME, ABOUT, VERSION, COMMIT) }
         if !args.is_empty() && args[0] == "--redis" {
             let Some(at) = redis_places(args) else { return command_line.wrong_command(NAME) }
-            return provide { std.sys.Signals.Live } { redis(at) }
+            return provide { std.sys.Signals.Live } { redis(at, name_here()) }
         }
         if !args.is_empty() && args[0] == "-n" { return call(args) }
         // First the standard commands: none of them opens a database or makes a file.
         if command_line.standard(about, args) is .Some(code) { return code }
         if args == ["--server"] { provide { std.sys.Signals.Live } { serve(about) } } else { call(args) }
-    }
+    } }
 }

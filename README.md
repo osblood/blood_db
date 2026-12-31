@@ -2,11 +2,11 @@
 
 **The database of a Hero: keys and values as in Redis, a graph, an ontology, and search in vectors.** It is `hero_db`, written again in the language Blood. The program is `hdb`, the service is `blood_db`.
 
-> **It runs beside the Rust `hero_db`**, with a socket and data of its own, in `~/hero/var/blood_db`. It does not read the files of the Rust one, and starts empty: no data is moved over.
+> **Beside the Rust `hero_db`, or in its place.** `make run` starts it as `blood_db`, with a socket and data of its own in `~/hero/var/blood_db`. `make take-over` copies all rows from the Rust one, compares each, and starts it as `hero_db`. The Rust program and its files stay, and `make give-back` returns to them; what was written since is not in them.
 
 ## Quick start
 
-Linux, with [blood_lib](https://forge.ourworld.tf/blood_code/blood_lib) next to this checkout.
+Linux or macOS, with [blood_lib](https://forge.ourworld.tf/blood_code/blood_lib) next to this checkout.
 
 ```bash
 make run                         # builds, installs ~/hero/bin/hdb, and starts it under hero_proc
@@ -41,7 +41,7 @@ hnav --app blood_db/db                                  # from the running progr
 hnav --app services/hero_db/happs2/db                   # from this folder, while you change it
 ```
 
-The screens came from `hero_db` and are ours now: change them in `happs2/db`, then `make screens` copies them to `happs`, for the Rust Navigator. `make contract` leaves them alone. The happ `memory` of `hero_db` is not here: it is the face of `hero_memory`.
+The screens came from `hero_db` and are ours now: change them in `happs2/db`, then `make screens` copies them to `happs`, for the Rust Navigator. `make contract` leaves them alone. They call `blood_db`; `make take-over` builds the program with screens that call `hero_db`. The happ `memory` of `hero_db` is not here: it is the face of `hero_memory`.
 
 ## Settings
 

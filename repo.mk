@@ -25,3 +25,37 @@ screens: ## happs (for the Rust Navigator) is a copy of happs2: change it there,
 test-screens: ## Open every page of the screens, and use them, on the service that runs here. In database 991, which it deletes
 	@diff -r services/hero_db/happs2 services/hero_db/happs
 	@python3 integration_test/screens.py
+
+RUST_KEPT = $(HOME)/hero/var/hero_db_rust
+IN_PLACE = $(HOME)/hero/var/blood_db/in_place
+AS_RUST = target/in_place
+.PHONY: take-over give-back release-in-place
+release-in-place: release ## The program for a Hero where it is hero_db: the same, but its screens call hero_db
+	@mkdir -p $(AS_RUST) && rsync -a --delete services/hero_db $(AS_RUST)/
+	@grep -rl blood_db $(AS_RUST)/hero_db/happs $(AS_RUST)/hero_db/happs2 | xargs perl -pi -e 's/hero\.blood_db/hero.db/g; s/blood_db/hero_db/g'
+	@$(OSCHEMA) meta $(AS_RUST)/hero_db hero_db $(DIR) $(PKG) "$(COMMIT)"
+	@$(BLOOD) build $(ROOT).main -o $(AS_RUST)/$(NAME); code=$$?; \
+	    $(OSCHEMA) meta services/hero_db hero_db $(DIR) $(PKG) "$(COMMIT)"; exit $$code
+
+take-over: release-in-place ## Put it in the place of hero_db. The Rust program and its files are kept. Again later: installs a new version
+	@mkdir -p -m 700 $(RUST_KEPT) $(HOME)/hero/var/blood_db
+	@if ! $(BIN)/hero_db --info 2>&1 | grep -q blood_db; then set -e; \
+	    cp target/$(NAME) $(BIN)/$(NAME).new && mv -f $(BIN)/$(NAME).new $(BIN)/$(NAME); $(BIN)/$(NAME) --start; \
+	    python3 scripts/move_rows.py hero_db blood_db --over; python3 scripts/move_rows.py hero_db blood_db --over; \
+	    if [ -x $(BIN)/$(NAME) ]; then $(BIN)/$(NAME) --stop; $(BIN)/$(NAME) --delete; fi; \
+	    cp -p $(BIN)/hero_db $(RUST_KEPT)/hero_db; \
+	fi
+	@$(BIN)/hero_db --stop
+	@touch $(IN_PLACE)
+	@# Its own name stays as a command. It is this same build: an older one does not know that it may not start a server.
+	@cp $(AS_RUST)/$(NAME) $(BIN)/$(NAME).new && mv -f $(BIN)/$(NAME).new $(BIN)/$(NAME)
+	@cp $(AS_RUST)/$(NAME) $(BIN)/hero_db.new && mv -f $(BIN)/hero_db.new $(BIN)/hero_db
+	@rm -f $(HOME)/hero/var/sockets/local/hero_db/rpc.sock
+	@$(BIN)/hero_db --start
+
+give-back: ## Put the kept Rust program back. It has the rows of before the take-over
+	@test -x $(RUST_KEPT)/hero_db
+	@$(BIN)/hero_db --stop
+	@rm -f $(IN_PLACE)
+	@cp -p $(RUST_KEPT)/hero_db $(BIN)/hero_db.new && mv -f $(BIN)/hero_db.new $(BIN)/hero_db
+	@$(BIN)/hero_db --start
