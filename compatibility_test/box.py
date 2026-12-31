@@ -21,7 +21,7 @@ class Box:
         self.folder = REPO / "target" / name / who
         subprocess.run(["podman", "rm", "-f", "-t", "0", self.name], capture_output=True)
         self.folder.mkdir(parents=True, exist_ok=True)
-        files = [BIN / "hero_router"] + ([RUST / "hero_db", RUST / "hero_db_redis"] if who == "rust" else [REPO / "target/hdb"]) + list(extra)
+        files = [BIN / "hrouter"] + ([RUST / "hero_db", RUST / "hero_db_redis"] if who == "rust" else [REPO / "target/hdb"]) + list(extra)
         for f in files:
             subprocess.run(["cp", str(f), str(self.folder / f.name)], check=True)
         subprocess.run(["podman", "run", "-d", "--rm", "--init", "--name", self.name, "--network", "none", "--memory", "8g", "-v", f"{self.folder}:/opt/box:ro",
