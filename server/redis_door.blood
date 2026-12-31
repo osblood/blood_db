@@ -48,7 +48,7 @@ priv fn once(router: rpcbin.Peer, name: str, session: Vec<u8>, asked: db.kvs.Com
 
 // ---- a worker
 
-priv fn work(turns: std.sync.Channel<Held>, done: std.sync.Channel<Done>, waker: std.sys.Waker) needs { Backend, Lines, std.sys.Net, std.tasks.Tasks } {
+priv fn work(turns: std.sync.Channel<Held>, done: std.sync.Channel<Done>, waker: std.sys.Waker) needs { std.os.Libc, Backend, Lines, std.sys.Net, std.tasks.Tasks } {
     while true {
         let h = turns.recv() catch { std.sync.ChannelClosed { .. } => return () }
         // Only lent: the task that waits closes it.
@@ -114,7 +114,7 @@ priv fn Door.adjust(mut d: Door, mut p: std.sys.Poller, most: u64) needs { std.s
 }
 
 priv fn tend(mut p: std.sys.Poller, listeners: Vec<Door>, book: std.sync.Mutex<Book>, most: u64, turns: std.sync.Channel<Held>, done: std.sync.Channel<Done>, watcher: std.sys.SignalWatcher)
-    needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Signals } fails { std.sys.IoError }
+    needs { std.os.Libc, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Signals } fails { std.sys.IoError }
 {
     let doors = listeners.clone()
     let idle: Map<u64, Held> = Map.new()
@@ -170,7 +170,7 @@ priv fn tend(mut p: std.sys.Poller, listeners: Vec<Door>, book: std.sync.Mutex<B
 }
 
 /// Serves until SIGTERM or SIGINT.
-pub fn serve(at: Places, watcher: std.sys.SignalWatcher) needs { Backend, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError } {
+pub fn serve(at: Places, watcher: std.sys.SignalWatcher) needs { std.os.Libc, Backend, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError } {
     std.sys.Fs.make_dir_all(at.socket[0..at.socket.len() - "/resp.sock".len()])?
     // A server that was killed leaves its socket. Only one that nobody answers on is removed.
     if std.sys.Fs.exists(at.socket)? {
@@ -200,7 +200,7 @@ priv fn with_lines(
     mut p: std.sys.Poller, doors: Vec<Door>, book: std.sync.Mutex<Book>, most: u64, turns: std.sync.Channel<Held>, done: std.sync.Channel<Done>,
     waker: std.sys.Waker, watcher: std.sys.SignalWatcher,
 )
-    needs { Backend, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Signals, std.tasks.Tasks } fails { std.sys.IoError }
+    needs { std.os.Libc, Backend, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Signals, std.tasks.Tasks } fails { std.sys.IoError }
 {
     provide { Lines.In(book, most) } { crew(mut p, doors, book, most, turns, done, waker, watcher)? }
 }
@@ -209,7 +209,7 @@ priv fn crew(
     mut p: std.sys.Poller, doors: Vec<Door>, book: std.sync.Mutex<Book>, most: u64, turns: std.sync.Channel<Held>, done: std.sync.Channel<Done>,
     waker: std.sys.Waker, watcher: std.sys.SignalWatcher,
 )
-    needs { Backend, Lines, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Signals, std.tasks.Tasks } fails { std.sys.IoError }
+    needs { std.os.Libc, Backend, Lines, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Signals, std.tasks.Tasks } fails { std.sys.IoError }
 {
     let ended: Option<std.sys.IoError> = scope {
         let tasks = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()

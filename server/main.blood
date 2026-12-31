@@ -36,7 +36,7 @@ priv layer App(methods: Vec<rpcbin.Method>): rpcbin.Handler needs { db.engine.En
 }
 
 priv fn listen(all: database.Databases, server: rpcbin.Server, watch: std.sys.SignalWatcher) -> u8
-    needs { std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Stdio, std.sys.Signals, std.tasks.Tasks }
+    needs { std.os.Libc, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Stdio, std.sys.Signals, std.tasks.Tasks }
 {
     let bus = rpcbin.Bus.new()
     defer rpcbin.Bus.close(move bus)
@@ -74,7 +74,7 @@ priv fn tidy(all: database.Databases) needs { std.sys.Fs, std.sys.Clock, std.sys
 }
 
 priv fn run(all: database.Databases, server: rpcbin.Server, millis: u64) -> u8
-    needs { std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Stdio, std.sys.Process, std.sys.Signals, std.tasks.Tasks }
+    needs { std.os.Libc, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Stdio, std.sys.Process, std.sys.Signals, std.tasks.Tasks }
     fails { std.sys.IoError }
 {
     let watch = rpcbin.stop_signals()?
@@ -92,7 +92,7 @@ priv fn run(all: database.Databases, server: rpcbin.Server, millis: u64) -> u8
 
 /// `--server`: serves until it is told to stop, and leaves everything on the disk.
 priv fn serve(about: command_line.About) -> u8
-    needs { std.sys.Signals, std.sys.Env, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Process, std.sys.Stdio, std.tasks.Tasks }
+    needs { std.os.Libc, std.sys.Signals, std.sys.Env, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Process, std.sys.Stdio, std.tasks.Tasks }
 {
     let folder = "${std.sys.Env.var("PATH_VAR") ?? "${std.sys.Env.var("HOME") ?? ""}/hero/var"}/$NAME"
     let server = rpcbin.Server { path: rpcbin.socket_of(about.name), router: rpcbin.router(), service: about.name.clone(), version: VERSION, commit: about.commit_bytes(), methods: rpc_methods(about.name), carried: about.carried.clone() }
@@ -156,7 +156,7 @@ priv fn redis_places(args: Vec<str>) -> Option<db.redis.Places> needs { std.sys.
 }
 
 priv fn redis(at: db.redis.Places, name: str) -> u8
-    needs { std.sys.Env, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks }
+    needs { std.os.Libc, std.sys.Env, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks }
 {
     try {
         let watcher = rpcbin.stop_signals()?
@@ -173,13 +173,13 @@ priv fn redis(at: db.redis.Places, name: str) -> u8
 }
 
 priv fn for_programs(at: db.redis.Places, name: str, router: rpcbin.Peer, session: std.sync.Mutex<Vec<u8>>, watcher: std.sys.SignalWatcher)
-    needs { std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError }
+    needs { std.os.Libc, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError }
 {
     provide { db.redis.Backend.Service(router, name, session) } { db.redis.serve(at, watcher)? }
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.tasks.PoolTasks, mac_proc.MacProcSys } { provide { mac_proc.Proc } {
+    provide { std.os.Libc, std.sys.Host, std.tasks.PoolTasks, mac_proc.MacProcSys } { provide { mac_proc.Proc } {
         let args = std.os.args()
         // All of services/hero_db is in this program: see gen/carried.blood.
         let about = about(provide { Inside } { carried() })
