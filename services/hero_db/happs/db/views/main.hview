@@ -8,10 +8,10 @@ view main "Databases"
 
 import "widgets/frame"
 
-use hero_db.kvs
-use hero_db.system
-use hero_db.ontologydb
-use hero_db.vectordb
+use blood_db.kvs
+use blood_db.system
+use blood_db.ontologydb
+use blood_db.vectordb
 
 state db: int = 0 route
 state find_q: string = ""
@@ -22,21 +22,20 @@ state new_db_enc: bool = true
 state del_open: bool = false
 state del_target: int = -1
 
-query health = hero_db.system.server_health()
+query health = blood_db.system.server_health()
     refresh every 15s
-query dbs = hero_db.kvs.database_list()
+query dbs = blood_db.kvs.database_list()
     refresh every 15s
-query rinfo = hero_db.kvs.redis_info()
+query ks = blood_db.system.server_info(req={db=db, section="keyspace"})
     refresh every 15s
-query ks = hero_db.system.server_info(req={db=db, section="keyspace"})
-    refresh every 15s
-query ontos = hero_db.ontologydb.ontology_list(req={db=db})
+query ontos = blood_db.ontologydb.ontology_list(req={db=db})
     refresh every 30s
-query vecs = hero_db.vectordb.vector_list(req={db=db})
+query vecs = blood_db.vectordb.vector_list(req={db=db})
     refresh every 30s
 
 fn parse_keys(txt: string) -> int = txt.contains("keys=") ? int(txt.split("keys=").slice(1, 2).first().orValue("0").split(",").first().orValue("0").split("\r").first().orValue("0").split("\n").first().orValue("0")) : 0
 fn fmt_bytes(b: int) -> string = b >= 1073741824 ? string(b / 1073741824) + "." + string((b % 1073741824) / 107374182) + " GB" : b >= 1048576 ? string(b / 1048576) + "." + string((b % 1048576) / 104858) + " MB" : b >= 1024 ? string(b / 1024) + " KB" : string(b) + " B"
+fn fmt_secs(s: int) -> string = s >= 3600 ? string(s / 3600) + "h " + string((s % 3600) / 60) + "m" : s >= 60 ? string(s / 60) + "m" : string(s) + "s"
 
 let raw_list = dbs.?value.?databases.orValue([])
 let has_zero = raw_list.exists(d, d.number == 0)
@@ -53,7 +52,7 @@ let ontos_href = db > 0 ? "ontologies?db=" + string(db) : "ontologies"
 let vecs_href = db > 0 ? "vectors?db=" + string(db) : "vectors"
 let sys_href = db > 0 ? "sys_health?db=" + string(db) : "sys_health"
 
-action create_fixed() = call hero_db.kvs.database_create(req={db=new_db_num, encrypted=new_db_enc})
+action create_fixed() = call blood_db.kvs.database_create(req={db=new_db_num, encrypted=new_db_enc})
     on ok
         set show_create = false
         set db = result
@@ -62,7 +61,7 @@ action create_fixed() = call hero_db.kvs.database_create(req={db=new_db_num, enc
         toast ok ("Created and selected db " + string(result))
     on err: toast error ("database_create: " + err.message)
 
-action create_auto() = call hero_db.kvs.database_create(req={encrypted=new_db_enc})
+action create_auto() = call blood_db.kvs.database_create(req={encrypted=new_db_enc})
     on ok
         set show_create = false
         set db = result
@@ -71,7 +70,7 @@ action create_auto() = call hero_db.kvs.database_create(req={encrypted=new_db_en
         toast ok ("Allocated and selected db " + string(result))
     on err: toast error ("database_create: " + err.message)
 
-action drop_db() = call hero_db.kvs.database_delete(db=del_target)
+action drop_db() = call blood_db.kvs.database_delete(db=del_target)
     on ok
         if db == del_target: set db = 0
         toast ok ("Deleted database db " + string(del_target))
@@ -98,10 +97,10 @@ DbFrame active="main" db=db
                     set new_db_num = db > 0 ? db : 1
                     set show_create = true
 
-    # hero_db not answering: said first, where a phone sees it, and the
+    # blood_db not answering: said first, where a phone sees it, and the
     # figures below say "—" instead of 0 (they read as an empty, healthy store).
     if down
-        LoadError of=dbs title="Could not reach hero_db" method="hero_db.kvs.database_list" retry=true
+        LoadError of=dbs title="Could not reach blood_db" method="blood_db.kvs.database_list" retry=true
             on retry
                 reload dbs
                 reload health
@@ -111,7 +110,7 @@ DbFrame active="main" db=db
         StatCard label="Open Databases" value=(down ? "—" : string(size(all_rows))) hint="allocated of 1,000 slots (0..999)" tone="info" word="slots" loading=(!dbs.?value.hasValue() && dbs.loading)
         StatCard label=("Keys in db " + string(db)) value=(down ? "—" : string(cur_keys)) hint=(db == 0 ? "protected admin store" : "isolated keyspace") tone="info" word=(db == 0 ? "locked" : "open") href=keys_href loading=(!ks.?value.hasValue() && ks.loading)
         StatCard label=("Schemas & Vectors") value=(down ? "—" : string(onto_cnt) + " / " + string(vec_cnt)) hint=("ontologies / HNSW in db " + string(db)) tone="success" word=(down ? "" : "ready") href=vecs_href loading=(vecs.loading && !vecs.?value.hasValue())
-        StatCard label="Memory Used" value=(down ? "—" : fmt_bytes(health.?value.?used_memory_bytes.orValue(0))) hint=("uptime " + rinfo.?value.?stats.?uptime.orValue(string(health.?value.?uptime_secs.orValue(0)) + "s")) href=sys_href loading=(!health.?value.hasValue() && health.loading)
+        StatCard label="Memory Used" value=(down ? "—" : fmt_bytes(health.?value.?used_memory_bytes.orValue(0))) hint=("uptime " + fmt_secs(health.?value.?uptime_secs.orValue(0))) href=sys_href loading=(!health.?value.hasValue() && health.loading)
 
     Card title=("Allocated Databases · " + string(size(all_rows)))
         Column gap=3
@@ -119,7 +118,7 @@ DbFrame active="main" db=db
             if dbs.loading && size(raw_list) == 0
                 Skeleton rows=4
             elif dbs.?error.hasValue()
-                Text "The list shows once hero_db answers (see above)." tone=mut size=14
+                Text "The list shows once blood_db answers (see above)." tone=mut size=14
             else
                 Table all_rows as row key=string(row.number) find<=>find_q placeholder="Filter databases by index, name, or role…" page_size=20
                     Col "Index" width="110px"

@@ -8,7 +8,7 @@ view hashes "Hashes"
 import "widgets/frame"
 import "widgets/inspector"
 
-use hero_db.kvs
+use blood_db.kvs
 
 state db: int = 0 route
 state key: string = "" route
@@ -24,15 +24,15 @@ state hmget_txt: string = ""
 
 let has_key = key.trim() != ""
 
-query ktype = hero_db.kvs.redis_key_type(req={db=db, key=key})
+query ktype = blood_db.kvs.redis_key_type(req={db=db, key=key})
     when has_key
-query hall = hero_db.kvs.redis_hgetall(req={db=db, key=key})
+query hall = blood_db.kvs.redis_hgetall(req={db=db, key=key})
     when has_key && ktype.?value.orValue("hash") in ["hash", "none"]
-query hlen = hero_db.kvs.redis_hlen(req={db=db, key=key})
+query hlen = blood_db.kvs.redis_hlen(req={db=db, key=key})
     when has_key && ktype.?value.orValue("none") == "hash"
 
 let hmget_fields = hmget_txt.split(",").map(s, s.trim()).filter(s, s != "")
-query hmget_res = hero_db.kvs.redis_hmget(req={db=db, key=key, fields=hmget_fields})
+query hmget_res = blood_db.kvs.redis_hmget(req={db=db, key=key, fields=hmget_fields})
     when has_key && size(hmget_fields) > 0
 
 fn is_secret(n: string) -> bool = n.lowerAscii().contains("secret") || n.lowerAscii().contains("password") || n.lowerAscii().contains("token") || n.lowerAscii().contains("api_key")
@@ -51,7 +51,7 @@ action refresh_hash() = local
         reload hall
         reload hlen
 
-action add_field() = call hero_db.kvs.redis_hset(req={db=db, key=key, field=new_field.trim(), value=new_value})
+action add_field() = call blood_db.kvs.redis_hset(req={db=db, key=key, field=new_field.trim(), value=new_value})
     on ok
         toast ok ("HSET '" + new_field.trim() + "' on " + key)
         set new_field = ""
@@ -59,20 +59,20 @@ action add_field() = call hero_db.kvs.redis_hset(req={db=db, key=key, field=new_
         refresh_hash()
     on err: toast error ("redis_hset: " + err.message)
 
-action save_field() = call hero_db.kvs.redis_hset(req={db=db, key=key, field=inspect_field, value=edit_val})
+action save_field() = call blood_db.kvs.redis_hset(req={db=db, key=key, field=inspect_field, value=edit_val})
     on ok
         toast ok ("Updated field '" + inspect_field + "'")
         refresh_hash()
     on err: toast error ("redis_hset: " + err.message)
 
-action incr_field() = call hero_db.kvs.redis_hincrby(req={db=db, key=key, field=inspect_field, increment=hincr_step})
+action incr_field() = call blood_db.kvs.redis_hincrby(req={db=db, key=key, field=inspect_field, increment=hincr_step})
     on ok
         set edit_val = string(result)
         refresh_hash()
         toast ok ("HINCRBY '" + inspect_field + "' → " + string(result))
     on err: toast error ("redis_hincrby: " + err.message)
 
-action remove_field() = call hero_db.kvs.redis_hdel(req={db=db, key=key, field=del_field})
+action remove_field() = call blood_db.kvs.redis_hdel(req={db=db, key=key, field=del_field})
     on ok
         if inspect_field == del_field: set inspect_field = ""
         toast ok ("Deleted field '" + del_field + "'")
@@ -81,7 +81,7 @@ action remove_field() = call hero_db.kvs.redis_hdel(req={db=db, key=key, field=d
     on err: toast error ("redis_hdel: " + err.message)
 
 let hmset_pairs = hmset_txt.split("\n").map(l, l.trim()).filter(l, l.contains("=")).map(l, [l.substring(0, l.indexOf("=")).trim(), l.substring(l.indexOf("=") + 1).trim()]).flatten()
-action run_hmset() = call hero_db.kvs.redis_hmset(req={db=db, key=key, pairs=hmset_pairs})
+action run_hmset() = call blood_db.kvs.redis_hmset(req={db=db, key=key, pairs=hmset_pairs})
     on ok
         set hmset_txt = ""
         refresh_hash()
@@ -150,7 +150,7 @@ DbFrame active="hashes" db=db crumbs=[{label="Databases", to="main"}, {label="Ke
                     Field "Comma-separated field names"
                         TextInput value<=>hmget_txt placeholder="role, visits" mono=true
                     if size(hmget_fields) > 0
-                        Code source=hmget_res.?value.?values.orValue("[]") lang="json"
+                        Code hmget_res.?value.?values.orValue("[]") lang="json"
                     else
                         Note "Enter field names above to read multiple hash fields at once."
 

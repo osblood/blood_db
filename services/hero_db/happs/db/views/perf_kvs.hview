@@ -7,8 +7,8 @@ view perf_kvs "KVS Benchmarks"
 
 import "widgets/frame"
 
-use hero_db.system
-use hero_db.kvs
+use blood_db.system
+use blood_db.kvs
 
 state db: int = 0 route
 state tab: string = "throughput" route
@@ -44,14 +44,14 @@ let slow_rows = lat_rows.filter(r, r.us >= slow_thresh_us)
 let chart_bars = [{stage="MSET", ops_sec=math.round(mset_ops_s)}, {stage="MGET", ops_sec=math.round(mget_ops_s)}, {stage="Combined", ops_sec=math.round(total_ops_s)}]
 let lat_chart = lat_rows.slice(0, math.least(30, size(lat_rows))).map(r, {step="#" + string(r.idx), us=r.us})
 
-action alloc_and_switch(target: int) = call hero_db.kvs.database_create(req={db=target, encrypted=true})
+action alloc_and_switch(target: int) = call blood_db.kvs.database_create(req={db=target, encrypted=true})
     on ok
         set db = result
         toast ok ("Switched to isolated benchmark database db " + string(result))
     on err
         set db = target
 
-action run_native() = call hero_db.system.perf_batch_native(req={db=db, count=bench_cnt, batch_size=batch_sz})
+action run_native() = call blood_db.system.perf_batch_native(req={db=db, count=bench_cnt, batch_size=batch_sz})
     on ok
         set native_done = true
         set mset_ops_s = result.results.mset.ops_sec
@@ -61,7 +61,7 @@ action run_native() = call hero_db.system.perf_batch_native(req={db=db, count=be
         toast ok ("Completed " + string(result.total_ops) + " native ops in " + string(math.round(result.total_ms)) + " ms")
     on err: toast error ("perf_batch_native: " + err.message)
 
-action run_latency() = call hero_db.system.perf_batch_latency(req={db=db, commands=prof_cmds})
+action run_latency() = call blood_db.system.perf_batch_latency(req={db=db, commands=prof_cmds})
     on ok
         set lat_us_list = result.latencies_us
         set lat_cmds_used = prof_cmds
@@ -69,7 +69,7 @@ action run_latency() = call hero_db.system.perf_batch_latency(req={db=db, comman
         toast ok ("Profiled " + string(result.count) + " commands (" + string(result.total_us) + " µs total)")
     on err: toast error ("perf_batch_latency: " + err.message)
 
-action clean_scratch() = call hero_db.system.server_flushdb(req={db=db})
+action clean_scratch() = call blood_db.system.server_flushdb(req={db=db})
     confirm {title="Flush db " + string(db) + "?", effect="Every key, graph node and vector index in db " + string(db) + " is erased, not only the benchmark data.", object=[["Database", "db " + string(db)]], verb="Flush", tone="danger"}
     on ok: toast ok ("Cleaned benchmark keys in isolated db " + string(db))
     on err: toast error ("server_flushdb: " + err.message)

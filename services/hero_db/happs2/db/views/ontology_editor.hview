@@ -1,28 +1,28 @@
 # Ontology JSON Schema Editor (DB-ONTO-S03):
 # Edits full OntologyDoc JSON with live client-side pre-flight decoding
-# (`json.decode(draft, hero_db/ontologydb/OntologyDoc)`) and publishes via
+# (`json.decode(draft, blood_db/ontologydb/OntologyDoc)`) and publishes via
 # `ontology_load`.
 
 view ontology_editor "Schema Editor"
 
 import "widgets/frame"
 
-use hero_db.ontologydb
+use blood_db.ontologydb
 
 state db: int = 0 route
 state name: string = "" route
 state draft: string = "{\n  \"metadata\": {\n    \"name\": \"custom_schema\",\n    \"version\": 1,\n    \"description\": \"Custom domain ontology\"\n  },\n  \"concepts\": [\n    {\"id\": \"Person\", \"name\": \"Person\", \"description\": \"Human actor\", \"aliases\": [], \"examples\": []},\n    {\"id\": \"Project\", \"name\": \"Project\", \"description\": \"Work item\", \"aliases\": [], \"examples\": []}\n  ],\n  \"edges\": [\n    {\"id\": \"maintains\", \"name\": \"maintains\", \"description\": \"Maintains project\", \"directional\": true, \"inverse\": \"maintained_by\"}\n  ],\n  \"relationships\": [\n    {\"source_concept\": \"Person\", \"edge\": \"maintains\", \"target_concept\": \"Project\", \"cardinality\": \"many-to-many\", \"description\": \"Ownership\"}\n  ]\n}"
 
-query olist = hero_db.ontologydb.ontology_list(req={db=db})
-query loaded = hero_db.ontologydb.ontology_get(req={db=db, name=name})
+query olist = blood_db.ontologydb.ontology_list(req={db=db})
+query loaded = blood_db.ontologydb.ontology_get(req={db=db, name=name})
     when name != ""
 
 let avail = olist.?value.?ontologies.orValue([])
-let parsed_doc = json.decode(draft, hero_db/ontologydb/OntologyDoc).orValue({metadata={name="__invalid__", version=1, description=""}, concepts=[], edges=[], relationships=[]})
+let parsed_doc = json.decode(draft, blood_db/ontologydb/OntologyDoc).orValue({metadata={name="__invalid__", version=1, description=""}, concepts=[], edges=[], relationships=[]})
 let valid_json = parsed_doc.metadata.name != "__invalid__"
 let name_ok = valid_json && parsed_doc.metadata.name.trim() != ""
 
-action publish_doc() = call hero_db.ontologydb.ontology_load(req={db=db, ontology=parsed_doc})
+action publish_doc() = call blood_db.ontologydb.ontology_load(req={db=db, ontology=parsed_doc})
     on ok
         reload olist
         set name = parsed_doc.metadata.name

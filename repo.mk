@@ -5,9 +5,9 @@ CONTRACT = hero_db
 COMPAT_CMD = python3 compatibility_test/compare.py
 
 ##@ blood_db
-.PHONY: contract clients defaults performance
-contract: ## Copy the contract again from ../hero_db. Commit it by itself
-	@rsync -a --delete --exclude=/oschema ../hero_db/services/hero_db/ services/hero_db/
+.PHONY: contract clients defaults performance screens test-screens
+contract: ## Copy the contract again from ../hero_db, not the screens: those are ours. Commit it by itself
+	@rsync -a --delete --exclude=/oschema --exclude=/happs --exclude=/happs2 ../hero_db/services/hero_db/ services/hero_db/
 	@git status --short services
 
 clients: ## The calls that we make to hero_router, from its schema (only when it changed)
@@ -19,10 +19,25 @@ defaults: ## The ten ontologies that come with the program, from ../hero_db (onl
 performance: release ## Rust beside ours: writes target/performance.json
 	@python3 performance_test/measure.py
 
+screens: ## happs (for the Rust Navigator) is a copy of happs2: change it there, then this
+	@rsync -a --delete services/hero_db/happs2/ services/hero_db/happs/
+
+test-screens: ## Open every page of the screens, and use them, on the service that runs here. In database 991, which it deletes
+	@diff -r services/hero_db/happs2 services/hero_db/happs
+	@python3 integration_test/screens.py
+
 RUST_KEPT = $(HOME)/hero/var/hero_db_rust
 IN_PLACE = $(HOME)/hero/var/blood_db/in_place
-.PHONY: take-over give-back
-take-over: release ## Put it in the place of hero_db. The Rust program and its files are kept. Again later: installs a new version
+AS_RUST = target/in_place
+.PHONY: take-over give-back release-in-place
+release-in-place: release ## The program for a Hero where it is hero_db: the same, but its screens call hero_db
+	@mkdir -p $(AS_RUST) && rsync -a --delete services/hero_db $(AS_RUST)/
+	@grep -rl blood_db $(AS_RUST)/hero_db/happs $(AS_RUST)/hero_db/happs2 | xargs perl -pi -e 's/hero\.blood_db/hero.db/g; s/blood_db/hero_db/g'
+	@$(OSCHEMA) meta $(AS_RUST)/hero_db hero_db $(DIR) $(PKG) "$(COMMIT)"
+	@$(BLOOD) build $(ROOT).main -o $(AS_RUST)/$(NAME); code=$$?; \
+	    $(OSCHEMA) meta services/hero_db hero_db $(DIR) $(PKG) "$(COMMIT)"; exit $$code
+
+take-over: release-in-place ## Put it in the place of hero_db. The Rust program and its files are kept. Again later: installs a new version
 	@mkdir -p -m 700 $(RUST_KEPT) $(HOME)/hero/var/blood_db
 	@if ! $(BIN)/hero_db --info 2>&1 | grep -q blood_db; then set -e; \
 	    cp target/$(NAME) $(BIN)/$(NAME).new && mv -f $(BIN)/$(NAME).new $(BIN)/$(NAME); $(BIN)/$(NAME) --start; \
@@ -33,8 +48,8 @@ take-over: release ## Put it in the place of hero_db. The Rust program and its f
 	@$(BIN)/hero_db --stop
 	@touch $(IN_PLACE)
 	@# Its own name stays as a command. It is this same build: an older one does not know that it may not start a server.
-	@cp target/$(NAME) $(BIN)/$(NAME).new && mv -f $(BIN)/$(NAME).new $(BIN)/$(NAME)
-	@cp target/$(NAME) $(BIN)/hero_db.new && mv -f $(BIN)/hero_db.new $(BIN)/hero_db
+	@cp $(AS_RUST)/$(NAME) $(BIN)/$(NAME).new && mv -f $(BIN)/$(NAME).new $(BIN)/$(NAME)
+	@cp $(AS_RUST)/$(NAME) $(BIN)/hero_db.new && mv -f $(BIN)/hero_db.new $(BIN)/hero_db
 	@rm -f $(HOME)/hero/var/sockets/local/hero_db/rpc.sock
 	@$(BIN)/hero_db --start
 

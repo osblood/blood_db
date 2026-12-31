@@ -7,7 +7,7 @@ view streams "Streams"
 import "widgets/frame"
 import "widgets/inspector"
 
-use hero_db.kvs
+use blood_db.kvs
 
 state db: int = 0 route
 state key: string = "" route
@@ -28,13 +28,13 @@ state del_entry_id: string = ""
 
 let has_key = key.trim() != ""
 
-query ktype = hero_db.kvs.redis_key_type(req={db=db, key=key})
+query ktype = blood_db.kvs.redis_key_type(req={db=db, key=key})
     when has_key
-query slen = hero_db.kvs.stream_len(req={db=db, key=key})
+query slen = blood_db.kvs.stream_len(req={db=db, key=key})
     when has_key && ktype.?value.orValue("none") == "stream"
-query sinfo = hero_db.kvs.stream_info(req={db=db, key=key})
+query sinfo = blood_db.kvs.stream_info(req={db=db, key=key})
     when has_key && ktype.?value.orValue("none") == "stream"
-query srange = hero_db.kvs.stream_range(req={db=db, key=key, start=(start_id.trim() == "" ? "-" : start_id.trim()), end=(end_id.trim() == "" ? "+" : end_id.trim()), count=count_cap})
+query srange = blood_db.kvs.stream_range(req={db=db, key=key, start=(start_id.trim() == "" ? "-" : start_id.trim()), end=(end_id.trim() == "" ? "+" : end_id.trim()), count=count_cap})
     when has_key && ktype.?value.orValue("stream") in ["stream", "none"]
     debounce 300ms
 
@@ -53,28 +53,28 @@ action refresh_stream() = local
         reload sinfo
         reload srange
 
-action add_auto() = call hero_db.kvs.stream_add(req={db=db, key=key, fields=parsed_fields})
+action add_auto() = call blood_db.kvs.stream_add(req={db=db, key=key, fields=parsed_fields})
     on ok
         set show_add = false
         refresh_stream()
         toast ok ("XADD appended entry " + result)
     on err: toast error ("stream_add: " + err.message)
 
-action add_explicit() = call hero_db.kvs.stream_add(req={db=db, key=key, entry_id=entry_id_in.trim(), fields=parsed_fields})
+action add_explicit() = call blood_db.kvs.stream_add(req={db=db, key=key, entry_id=entry_id_in.trim(), fields=parsed_fields})
     on ok
         set show_add = false
         refresh_stream()
         toast ok ("XADD appended entry " + result)
     on err: toast error ("stream_add: " + err.message)
 
-action remove_entry() = call hero_db.kvs.stream_delete(req={db=db, key=key, ids=[del_entry_id]})
+action remove_entry() = call blood_db.kvs.stream_delete(req={db=db, key=key, ids=[del_entry_id]})
     on ok
         toast ok ("XDEL deleted " + string(result) + " entry (" + del_entry_id + ")")
         set del_entry_id = ""
         refresh_stream()
     on err: toast error ("stream_delete: " + err.message)
 
-action run_trim() = call hero_db.kvs.stream_trim(req={db=db, key=key, maxlen=trim_maxlen})
+action run_trim() = call blood_db.kvs.stream_trim(req={db=db, key=key, maxlen=trim_maxlen})
     on ok
         set ask_trim = false
         refresh_stream()

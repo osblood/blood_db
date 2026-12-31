@@ -6,10 +6,10 @@
 # names the app, so the sidebar has no title; its status line has the version.
 
 use hero_router.remoting
-use hero_db.kvs
-use hero_db.ontologydb
-use hero_db.vectordb
-use hero_db.system
+use blood_db.kvs
+use blood_db.ontologydb
+use blood_db.vectordb
+use blood_db.system
 
 component DbNav(label: string, on: bool = false, count: int = -1, badge: string = "", tone: string = "info")
     event click()
@@ -29,15 +29,15 @@ component DbFrame(active: string, db: int = 0, crumbs: [{label: string, to: stri
     let peers = remotes.?value.orValue([]).map(r, {name=r.remote.name, kind="peer", latency_ms=r.?state.?rtt_ms.orValue(0), ok=r.?state.?reachable.orValue(false), hint=(r.?state.?reachable.orValue(false) ? "peer" : "unreachable")})
 
     # Lightweight health & open-database check (UI-R05, UI-R06).
-    query health = hero_db.system.server_health()
+    query health = blood_db.system.server_health()
         refresh every 10s
-    query dbs = hero_db.kvs.database_list()
+    query dbs = blood_db.kvs.database_list()
         refresh every 15s
-    query keyspace = hero_db.system.server_info(req={db=db, section="keyspace"})
+    query keyspace = blood_db.system.server_info(req={db=db, section="keyspace"})
         refresh every 15s
-    query vecs = hero_db.vectordb.vector_list(req={db=db})
+    query vecs = blood_db.vectordb.vector_list(req={db=db})
         refresh every 30s
-    query ontos = hero_db.ontologydb.ontology_list(req={db=db})
+    query ontos = blood_db.ontologydb.ontology_list(req={db=db})
         refresh every 30s
 
     fn parse_keys(txt: string) -> int = txt.contains("keys=") ? int(txt.split("keys=").slice(1, 2).first().orValue("0").split(",").first().orValue("0").split("\r").first().orValue("0").split("\n").first().orValue("0")) : 0
@@ -67,7 +67,7 @@ component DbFrame(active: string, db: int = 0, crumbs: [{label: string, to: stri
         do
             browse addr(to, db)
 
-    action alloc_db() = call hero_db.kvs.database_create(req={db=jump_idx, encrypted=create_encrypted})
+    action alloc_db() = call blood_db.kvs.database_create(req={db=jump_idx, encrypted=create_encrypted})
         on ok
             set show_jump = false
             reload dbs
@@ -84,7 +84,7 @@ component DbFrame(active: string, db: int = 0, crumbs: [{label: string, to: stri
     let word = q.trim().lowerAscii()
     let typing = searching && size(word) >= 2
 
-    action search_keys() = call hero_db.kvs.redis_scan(req={db=db, cursor="0", pattern="*" + q.trim() + "*", count=20})
+    action search_keys() = call blood_db.kvs.redis_scan(req={db=db, cursor="0", pattern="*" + q.trim() + "*", count=20})
         on ok
             set found_key_list = result.keys
             set last_q_scan = string(db) + ":" + q.trim()
@@ -217,7 +217,7 @@ component DbFrame(active: string, db: int = 0, crumbs: [{label: string, to: stri
                                         set jump_idx = db
                                         set show_jump = true
                     if down && !(active in ["main", "keys"])
-                        LoadError of=health title="Could not check the database" method="hero_db.system.server_health" node=node retry=true
+                        LoadError of=health title="Could not check the database" method="blood_db.system.server_health" node=node retry=true
                             on retry
                                 reload health
                                 reload dbs

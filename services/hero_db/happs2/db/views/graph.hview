@@ -8,7 +8,7 @@ view graph "Graph Explorer"
 
 import "widgets/frame"
 
-use hero_db.graphdb
+use blood_db.graphdb
 
 state db: int = 0 route
 state layout_mode: string = "force" route
@@ -36,15 +36,15 @@ state prop_v: string = ""
 state ask_clear: bool = false
 state ask_del_node: bool = false
 
-query gstats = hero_db.graphdb.graph_stats(req={db=db})
+query gstats = blood_db.graphdb.graph_stats(req={db=db})
     refresh every 20s
-query nscan = hero_db.graphdb.graph_node_scan(req={db=db, cursor=0, count=scan_limit})
-query escan = hero_db.graphdb.graph_edge_scan(req={db=db, cursor=0, count=(scan_limit * 3)})
+query nscan = blood_db.graphdb.graph_node_scan(req={db=db, cursor=0, count=scan_limit})
+query escan = blood_db.graphdb.graph_edge_scan(req={db=db, cursor=0, count=(scan_limit * 3)})
 
 let sel_id = selected_node != "" && selected_node.matches("^[0-9]+$") ? int(selected_node) : -1
-query sel_detail = hero_db.graphdb.graph_node_get(req={db=db, node_id=sel_id})
+query sel_detail = blood_db.graphdb.graph_node_get(req={db=db, node_id=sel_id})
     when sel_id >= 0
-query sel_nbrs = hero_db.graphdb.graph_neighbors(req={db=db, node_id=sel_id, direction="both", limit=25})
+query sel_nbrs = blood_db.graphdb.graph_neighbors(req={db=db, node_id=sel_id, direction="both", limit=25})
     when sel_id >= 0
 
 fn node_label(id: int, p: {string: string}) -> string = (p[?"name"].orValue("") != "" ? p[?"name"].orValue("") : p[?"title"].orValue("") != "" ? p[?"title"].orValue("") : p[?"label"].orValue("") != "" ? p[?"label"].orValue("") : "#" + string(id))
@@ -74,13 +74,13 @@ action refresh_graph() = local
         if sel_id >= 0: reload sel_detail
         if sel_id >= 0: reload sel_nbrs
 
-action fetch_expanded_node(nid: int) = call hero_db.graphdb.graph_node_get(req={db=db, node_id=nid})
+action fetch_expanded_node(nid: int) = call blood_db.graphdb.graph_node_get(req={db=db, node_id=nid})
     on ok
         set extra_nodes = extra_nodes.filter(x, x.id != result.node_id) + [{id=result.node_id, label=node_label(result.node_id, result.properties), ntype=node_type_of(result.properties), props_summary=result.properties.filter(k, !k.startsWith("_")).map(k, k + "=" + result.properties[?k].orValue("")).join(", ")}]
     on err: toast error ("graph_node_get: " + err.message)
 
 # Double-click (`on open`) 1-hop neighbor expansion (DB-GRAPH-S01)!
-action expand_neighbors(nid: int) = call hero_db.graphdb.graph_neighbors(req={db=db, node_id=nid, direction="both", limit=20})
+action expand_neighbors(nid: int) = call blood_db.graphdb.graph_neighbors(req={db=db, node_id=nid, direction="both", limit=20})
     on ok
         set expanded_ids = (expanded_ids + result.node_ids).distinct()
         reload nscan
@@ -96,7 +96,7 @@ action expand_neighbors(nid: int) = call hero_db.graphdb.graph_neighbors(req={db
     on err: toast error ("graph_neighbors: " + err.message)
 
 let add_node_props = ([{key="name", value=new_node_name.trim()}].filter(p, p.value != "")) + ([{key=new_node_extra_k.trim(), value=new_node_extra_v}].filter(p, p.key != ""))
-action create_node() = call hero_db.graphdb.graph_node_add(req={db=db, node_type=new_node_type.trim(), properties=add_node_props})
+action create_node() = call blood_db.graphdb.graph_node_add(req={db=db, node_type=new_node_type.trim(), properties=add_node_props})
     on ok
         set show_add_node = false
         set new_node_name = ""
@@ -107,14 +107,14 @@ action create_node() = call hero_db.graphdb.graph_node_add(req={db=db, node_type
         toast ok ("Created node #" + string(result.node_id) + " (" + new_node_type.trim() + ")")
     on err: toast error ("graph_node_add: " + err.message)
 
-action create_edge() = call hero_db.graphdb.graph_edge_add(req={db=db, edge_type=new_edge_type.trim(), from=new_edge_from, to=new_edge_to, properties=[]})
+action create_edge() = call blood_db.graphdb.graph_edge_add(req={db=db, edge_type=new_edge_type.trim(), from=new_edge_from, to=new_edge_to, properties=[]})
     on ok
         set show_add_edge = false
         refresh_graph()
         toast ok ("Created edge #" + string(result.edge_id) + " (" + string(new_edge_from) + " -[" + new_edge_type.trim() + "]-> " + string(new_edge_to) + ")")
     on err: toast error ("graph_edge_add: " + err.message)
 
-action save_node_prop() = call hero_db.graphdb.graph_node_set(req={db=db, node_id=sel_id, key=prop_k.trim(), value=prop_v})
+action save_node_prop() = call blood_db.graphdb.graph_node_set(req={db=db, node_id=sel_id, key=prop_k.trim(), value=prop_v})
     on ok
         set prop_k = ""
         set prop_v = ""
@@ -122,7 +122,7 @@ action save_node_prop() = call hero_db.graphdb.graph_node_set(req={db=db, node_i
         toast ok ("Updated property on node #" + string(sel_id))
     on err: toast error ("graph_node_set: " + err.message)
 
-action delete_sel_node() = call hero_db.graphdb.graph_node_del(req={db=db, node_id=sel_id})
+action delete_sel_node() = call blood_db.graphdb.graph_node_del(req={db=db, node_id=sel_id})
     on ok
         set ask_del_node = false
         set extra_nodes = extra_nodes.filter(x, x.id != sel_id)
@@ -131,7 +131,7 @@ action delete_sel_node() = call hero_db.graphdb.graph_node_del(req={db=db, node_
         toast ok ("Deleted node and " + string(result.edges_deleted) + " incident edge(s)")
     on err: toast error ("graph_node_del: " + err.message)
 
-action clear_all_graph() = call hero_db.graphdb.graph_clear(req={db=db})
+action clear_all_graph() = call blood_db.graphdb.graph_clear(req={db=db})
     on ok
         set ask_clear = false
         set selected_node = ""

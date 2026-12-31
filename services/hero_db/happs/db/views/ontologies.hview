@@ -8,8 +8,8 @@ view ontologies "Ontology Registry"
 
 import "widgets/frame"
 
-use hero_db.ontologydb
-use hero_db.graphdb
+use blood_db.ontologydb
+use blood_db.graphdb
 
 state db: int = 0 route
 state tpl_name: string = "technology"
@@ -21,9 +21,9 @@ state create_nodes_txt: string = "Person, Organization, Project"
 state create_edges_txt: string = "member_of, maintains"
 state del_name: string = ""
 
-query olist = hero_db.ontologydb.ontology_list(req={db=db})
+query olist = blood_db.ontologydb.ontology_list(req={db=db})
     refresh every 20s
-query gstats = hero_db.graphdb.graph_stats(req={db=db})
+query gstats = blood_db.graphdb.graph_stats(req={db=db})
     refresh every 20s
 
 let gs = gstats.?value.orValue({})
@@ -40,25 +40,25 @@ action refresh_ontos() = local
         reload olist
         reload gstats
 
-action load_tpl() = call hero_db.ontologydb.ontology_load_default(req={db=db, name=tpl_name})
+action load_tpl() = call blood_db.ontologydb.ontology_load_default(req={db=db, name=tpl_name})
     on ok
         refresh_ontos()
         toast ok ("Loaded built-in ontology '" + tpl_name + "' into db " + string(db))
     on err: toast error ("ontology_load_default: " + err.message)
 
-action activate_onto(n: string) = call hero_db.ontologydb.ontology_use(req={db=db, name=n})
+action activate_onto(n: string) = call blood_db.ontologydb.ontology_use(req={db=db, name=n})
     on ok
         refresh_ontos()
         toast ok ("Active graph ontology set to '" + n + "'")
     on err: toast error ("ontology_use: " + err.message)
 
-action toggle_strict(on_val: bool) = call hero_db.ontologydb.ontology_strict(req={db=db, enabled=on_val})
+action toggle_strict(on_val: bool) = call blood_db.ontologydb.ontology_strict(req={db=db, enabled=on_val})
     on ok
         set strict_on = on_val
         toast info ("Strict ontology enforcement " + (on_val ? "ENABLED" : "DISABLED") + " on db " + string(db))
     on err: toast error ("ontology_strict: " + err.message)
 
-action create_quick() = call hero_db.ontologydb.ontology_create(req={db=db, name=create_name.trim(), node_types=c_nodes, edge_types=c_edges, relationships=[]})
+action create_quick() = call blood_db.ontologydb.ontology_create(req={db=db, name=create_name.trim(), node_types=c_nodes, edge_types=c_edges, relationships=[]})
     on ok
         set show_create = false
         set create_name = ""
@@ -66,7 +66,7 @@ action create_quick() = call hero_db.ontologydb.ontology_create(req={db=db, name
         toast ok ("Created ontology '" + result.name + "'")
     on err: toast error ("ontology_create: " + err.message)
 
-action drop_onto() = call hero_db.ontologydb.ontology_delete(req={db=db, name=del_name})
+action drop_onto() = call blood_db.ontologydb.ontology_delete(req={db=db, name=del_name})
     on ok
         toast ok ("Deleted ontology '" + del_name + "'")
         set del_name = ""

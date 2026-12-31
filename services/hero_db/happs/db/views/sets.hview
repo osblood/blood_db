@@ -7,7 +7,7 @@ view sets "Sets & Sorted Sets"
 import "widgets/frame"
 import "widgets/inspector"
 
-use hero_db.kvs
+use blood_db.kvs
 
 state db: int = 0 route
 state key: string = "" route
@@ -26,28 +26,28 @@ state del_kind: string = ""
 let has_key = key.trim() != ""
 let parsed_score = json.decode(new_score_txt.trim(), number).orValue(0.0)
 
-query ktype = hero_db.kvs.redis_key_type(req={db=db, key=key})
+query ktype = blood_db.kvs.redis_key_type(req={db=db, key=key})
     when has_key
-query smems = hero_db.kvs.redis_smembers(req={db=db, key=key})
+query smems = blood_db.kvs.redis_smembers(req={db=db, key=key})
     when has_key && ktype.?value.orValue("set") in ["set", "none"]
-query scard = hero_db.kvs.redis_scard(req={db=db, key=key})
+query scard = blood_db.kvs.redis_scard(req={db=db, key=key})
     when has_key && ktype.?value.orValue("none") == "set"
-query ismem = hero_db.kvs.redis_sismember(req={db=db, key=key, member=check_mem})
+query ismem = blood_db.kvs.redis_sismember(req={db=db, key=key, member=check_mem})
     when has_key && check_mem.trim() != "" && ktype.?value.orValue("none") == "set"
 
-query zcard = hero_db.kvs.redis_zcard(req={db=db, key=key})
+query zcard = blood_db.kvs.redis_zcard(req={db=db, key=key})
     when has_key && ktype.?value.orValue("none") == "zset"
-query zmems = hero_db.kvs.redis_zrange(req={db=db, key=key, start=zstart, stop=zstop})
+query zmems = blood_db.kvs.redis_zrange(req={db=db, key=key, start=zstart, stop=zstop})
     when has_key && ktype.?value.orValue("zset") in ["zset", "none"]
-query zsc = hero_db.kvs.redis_zscore(req={db=db, key=key, member=check_mem})
+query zsc = blood_db.kvs.redis_zscore(req={db=db, key=key, member=check_mem})
     when has_key && check_mem.trim() != "" && ktype.?value.orValue("none") == "zset"
 
 let alg_keys = alg_keys_txt.split(",").map(s, s.trim()).filter(s, s != "")
-query q_inter = hero_db.kvs.redis_sinter(req={db=db, keys=alg_keys})
+query q_inter = blood_db.kvs.redis_sinter(req={db=db, keys=alg_keys})
     when tab == "algebra" && alg_op == "inter" && size(alg_keys) >= 2
-query q_union = hero_db.kvs.redis_sunion(req={db=db, keys=alg_keys})
+query q_union = blood_db.kvs.redis_sunion(req={db=db, keys=alg_keys})
     when tab == "algebra" && alg_op == "union" && size(alg_keys) >= 2
-query q_diff = hero_db.kvs.redis_sdiff(req={db=db, keys=alg_keys})
+query q_diff = blood_db.kvs.redis_sdiff(req={db=db, keys=alg_keys})
     when tab == "algebra" && alg_op == "diff" && size(alg_keys) >= 2
 
 let set_rows = smems.?value.?members.orValue([]).map(m, {member=m})
@@ -63,14 +63,14 @@ action refresh_all() = local
         reload zcard
         reload zmems
 
-action do_sadd() = call hero_db.kvs.redis_sadd(req={db=db, key=key, member=new_member.trim()})
+action do_sadd() = call blood_db.kvs.redis_sadd(req={db=db, key=key, member=new_member.trim()})
     on ok
         toast ok ("SADD '" + new_member.trim() + "' (" + string(result) + " added)")
         set new_member = ""
         refresh_all()
     on err: toast error ("redis_sadd: " + err.message)
 
-action do_srem() = call hero_db.kvs.redis_srem(req={db=db, key=key, member=del_mem})
+action do_srem() = call blood_db.kvs.redis_srem(req={db=db, key=key, member=del_mem})
     on ok
         toast ok ("SREM removed '" + del_mem + "'")
         set del_mem = ""
@@ -78,20 +78,20 @@ action do_srem() = call hero_db.kvs.redis_srem(req={db=db, key=key, member=del_m
         refresh_all()
     on err: toast error ("redis_srem: " + err.message)
 
-action do_spop() = call hero_db.kvs.redis_spop(req={db=db, key=key})
+action do_spop() = call blood_db.kvs.redis_spop(req={db=db, key=key})
     on ok
         toast info ("SPOP popped random member: " + result)
         refresh_all()
     on err: toast error ("redis_spop: " + err.message)
 
-action do_zadd() = call hero_db.kvs.redis_zadd(req={db=db, key=key, members=[{member=new_member.trim(), score=parsed_score}]})
+action do_zadd() = call blood_db.kvs.redis_zadd(req={db=db, key=key, members=[{member=new_member.trim(), score=parsed_score}]})
     on ok
         toast ok ("ZADD '" + new_member.trim() + "' = " + string(parsed_score))
         set new_member = ""
         refresh_all()
     on err: toast error ("redis_zadd: " + err.message)
 
-action do_zrem() = call hero_db.kvs.redis_zrem(req={db=db, key=key, members=[del_mem]})
+action do_zrem() = call blood_db.kvs.redis_zrem(req={db=db, key=key, members=[del_mem]})
     on ok
         toast ok ("ZREM removed '" + del_mem + "'")
         set del_mem = ""

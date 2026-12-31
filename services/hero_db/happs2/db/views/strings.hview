@@ -7,7 +7,7 @@ view strings "Strings & Counters"
 import "widgets/frame"
 import "widgets/inspector"
 
-use hero_db.kvs
+use blood_db.kvs
 
 state db: int = 0 route
 state key: string = "" route
@@ -22,17 +22,17 @@ state mset_pairs_txt: string = ""
 
 let has_key = key.trim() != ""
 
-query ktype = hero_db.kvs.redis_key_type(req={db=db, key=key})
+query ktype = blood_db.kvs.redis_key_type(req={db=db, key=key})
     when has_key
-query sget = hero_db.kvs.redis_get(req={db=db, key=key})
+query sget = blood_db.kvs.redis_get(req={db=db, key=key})
     when has_key && ktype.?value.orValue("string") in ["string", "none"]
-query slen = hero_db.kvs.redis_strlen(req={db=db, key=key})
+query slen = blood_db.kvs.redis_strlen(req={db=db, key=key})
     when has_key && ktype.?value.orValue("none") == "string"
-query sub_range = hero_db.kvs.redis_getrange(req={db=db, key=key, start=range_start, end=range_end})
+query sub_range = blood_db.kvs.redis_getrange(req={db=db, key=key, start=range_start, end=range_end})
     when has_key && ktype.?value.orValue("none") == "string"
 
 let mget_list = mget_keys_txt.split(",").map(s, s.trim()).filter(s, s != "")
-query mget_res = hero_db.kvs.redis_mget(req={db=db, keys=mget_list})
+query mget_res = blood_db.kvs.redis_mget(req={db=db, keys=mget_list})
     when size(mget_list) > 0
 
 fn is_secret(n: string) -> bool = n.lowerAscii().contains("secret") || n.lowerAscii().contains("password") || n.lowerAscii().contains("token") || n.lowerAscii().contains("api_key")
@@ -50,47 +50,47 @@ action refresh_all() = local
         reload slen
         reload sub_range
 
-action save_set() = call hero_db.kvs.redis_set(req={db=db, key=key, value=draft_val})
+action save_set() = call blood_db.kvs.redis_set(req={db=db, key=key, value=draft_val})
     on ok
         refresh_all()
         toast ok ("Saved string '" + key + "' (SET → " + result.result + ")")
     on err: toast error ("redis_set: " + err.message)
 
-action save_setnx() = call hero_db.kvs.redis_setnx(req={db=db, key=key, value=draft_val})
+action save_setnx() = call blood_db.kvs.redis_setnx(req={db=db, key=key, value=draft_val})
     on ok
         refresh_all()
         toast info (result ? "Created '" + key + "' via SETNX" : "SETNX skipped: '" + key + "' already exists")
     on err: toast error ("redis_setnx: " + err.message)
 
-action do_append() = call hero_db.kvs.redis_append(req={db=db, key=key, value=append_val})
+action do_append() = call blood_db.kvs.redis_append(req={db=db, key=key, value=append_val})
     on ok
         set append_val = ""
         refresh_all()
         toast ok ("Appended to '" + key + "' (new length " + string(result) + " bytes)")
     on err: toast error ("redis_append: " + err.message)
 
-action do_incr() = call hero_db.kvs.redis_incr(req={db=db, key=key})
+action do_incr() = call blood_db.kvs.redis_incr(req={db=db, key=key})
     on ok
         set draft_val = string(result)
         refresh_all()
         toast ok ("INCR → " + string(result))
     on err: toast error ("redis_incr: " + err.message)
 
-action do_decr() = call hero_db.kvs.redis_decr(req={db=db, key=key})
+action do_decr() = call blood_db.kvs.redis_decr(req={db=db, key=key})
     on ok
         set draft_val = string(result)
         refresh_all()
         toast ok ("DECR → " + string(result))
     on err: toast error ("redis_decr: " + err.message)
 
-action do_incrby() = call hero_db.kvs.redis_incrby(req={db=db, key=key, increment=step_by})
+action do_incrby() = call blood_db.kvs.redis_incrby(req={db=db, key=key, increment=step_by})
     on ok
         set draft_val = string(result)
         refresh_all()
         toast ok ("INCRBY " + string(step_by) + " → " + string(result))
     on err: toast error ("redis_incrby: " + err.message)
 
-action do_decrby() = call hero_db.kvs.redis_decrby(req={db=db, key=key, decrement=step_by})
+action do_decrby() = call blood_db.kvs.redis_decrby(req={db=db, key=key, decrement=step_by})
     on ok
         set draft_val = string(result)
         refresh_all()
@@ -98,7 +98,7 @@ action do_decrby() = call hero_db.kvs.redis_decrby(req={db=db, key=key, decremen
     on err: toast error ("redis_decrby: " + err.message)
 
 let mset_pairs = mset_pairs_txt.split("\n").map(l, l.trim()).filter(l, l.contains("=")).map(l, [l.substring(0, l.indexOf("=")).trim(), l.substring(l.indexOf("=") + 1).trim()]).flatten()
-action run_mset() = call hero_db.kvs.redis_mset(req={db=db, pairs=mset_pairs})
+action run_mset() = call blood_db.kvs.redis_mset(req={db=db, pairs=mset_pairs})
     on ok
         reload mget_res
         toast ok ("MSET wrote " + string(size(mset_pairs) / 2) + " key/value pairs")
@@ -135,7 +135,7 @@ DbFrame active="strings" db=db crumbs=[{label="Databases", to="main"}, {label="K
                                 elif cur_val == "" && ktype.?value.hasValue() && ktype.?value.orValue("none") == "none"
                                     Note "Key does not exist yet. Save a value on the right to create it."
                                 else
-                                    Code source=cur_val lang=(is_json(cur_val) ? "json" : "plain")
+                                    Code cur_val lang=(is_json(cur_val) ? "json" : "plain")
                                     CopyButton cur_val label="Copy value" size="sm"
 
                         Card title="Write / Overwrite Value"
@@ -179,7 +179,7 @@ DbFrame active="strings" db=db crumbs=[{label="Databases", to="main"}, {label="K
                                         NumberInput value<=>range_end step=1 width="110px"
                                     Button "Read Slice" size=sm
                                         on click: reload sub_range
-                                Code source=sub_range.?value.orValue("") lang="plain"
+                                Code sub_range.?value.orValue("") lang="plain"
 
         Tab "Batch MGET / MSET" value="batch"
             Grid columns=2 min=320 gap=4
@@ -188,7 +188,7 @@ DbFrame active="strings" db=db crumbs=[{label="Databases", to="main"}, {label="K
                         Field "Comma-separated key names"
                             TextInput value<=>mget_keys_txt placeholder="e.g. my_k1, my_k2" mono=true
                         if size(mget_list) > 0
-                            Code source=mget_res.?value.?values.orValue("[]") lang="json"
+                            Code mget_res.?value.?values.orValue("[]") lang="json"
                         else
                             Note "Enter one or more comma-separated keys to read them in one RPC."
 

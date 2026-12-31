@@ -8,8 +8,8 @@ view keys "Keys Browser"
 import "widgets/frame"
 import "widgets/inspector"
 
-use hero_db.kvs
-use hero_db.system
+use blood_db.kvs
+use blood_db.system
 
 state db: int = 0 route
 state sel_key: string = "" route
@@ -36,9 +36,9 @@ state del_key: string = ""
 
 let eff_pattern = ns_selected != "" && ns_selected != "__all__" ? ns_selected + ":*" : (pattern.trim() == "" ? "*" : pattern.trim())
 
-query ks = hero_db.system.server_info(req={db=db, section="keyspace"})
+query ks = blood_db.system.server_info(req={db=db, section="keyspace"})
     refresh every 15s
-query scanned = hero_db.kvs.redis_scan(req={db=db, cursor=cursor, pattern=eff_pattern, count=page_limit})
+query scanned = blood_db.kvs.redis_scan(req={db=db, cursor=cursor, pattern=eff_pattern, count=page_limit})
 
 fn parse_keys(txt: string) -> int = txt.contains("keys=") ? int(txt.split("keys=").slice(1, 2).first().orValue("0").split(",").first().orValue("0").split("\r").first().orValue("0").split("\n").first().orValue("0")) : 0
 fn ns_prefix(k: string) -> string = k.contains(":") ? k.split(":").first().orValue("(root)") : "(root)"
@@ -62,34 +62,34 @@ action finish_new(k: string) = local
         reload scanned
         reload ks
 
-action apply_new_ttl(k: string) = call hero_db.kvs.redis_expire(req={db=db, key=k, seconds=new_ttl})
+action apply_new_ttl(k: string) = call blood_db.kvs.redis_expire(req={db=db, key=k, seconds=new_ttl})
     on ok: finish_new(k=k)
     on err
         toast error ("Created key, but EXPIRE failed: " + err.message)
         finish_new(k=k)
 
-action create_string() = call hero_db.kvs.redis_set(req={db=db, key=new_key.trim(), value=new_val})
+action create_string() = call blood_db.kvs.redis_set(req={db=db, key=new_key.trim(), value=new_val})
     on ok
         toast ok ("Created string key '" + new_key.trim() + "'")
         if new_ttl > 0: apply_new_ttl(k=new_key.trim())
         if new_ttl <= 0: finish_new(k=new_key.trim())
     on err: toast error ("redis_set: " + err.message)
 
-action create_hash() = call hero_db.kvs.redis_hset(req={db=db, key=new_key.trim(), field=new_field.trim(), value=new_val})
+action create_hash() = call blood_db.kvs.redis_hset(req={db=db, key=new_key.trim(), field=new_field.trim(), value=new_val})
     on ok
         toast ok ("Created hash key '" + new_key.trim() + "'")
         if new_ttl > 0: apply_new_ttl(k=new_key.trim())
         if new_ttl <= 0: finish_new(k=new_key.trim())
     on err: toast error ("redis_hset: " + err.message)
 
-action create_list() = call hero_db.kvs.redis_rpush(req={db=db, key=new_key.trim(), value=new_val})
+action create_list() = call blood_db.kvs.redis_rpush(req={db=db, key=new_key.trim(), value=new_val})
     on ok
         toast ok ("Created list key '" + new_key.trim() + "'")
         if new_ttl > 0: apply_new_ttl(k=new_key.trim())
         if new_ttl <= 0: finish_new(k=new_key.trim())
     on err: toast error ("redis_rpush: " + err.message)
 
-action create_set() = call hero_db.kvs.redis_sadd(req={db=db, key=new_key.trim(), member=new_val})
+action create_set() = call blood_db.kvs.redis_sadd(req={db=db, key=new_key.trim(), member=new_val})
     on ok
         toast ok ("Created set key '" + new_key.trim() + "'")
         if new_ttl > 0: apply_new_ttl(k=new_key.trim())
@@ -97,26 +97,26 @@ action create_set() = call hero_db.kvs.redis_sadd(req={db=db, key=new_key.trim()
     on err: toast error ("redis_sadd: " + err.message)
 
 let parsed_new_score = json.decode(new_score_txt.trim(), number).orValue(1.0)
-action create_zset() = call hero_db.kvs.redis_zadd(req={db=db, key=new_key.trim(), members=[{member=new_val, score=parsed_new_score}]})
+action create_zset() = call blood_db.kvs.redis_zadd(req={db=db, key=new_key.trim(), members=[{member=new_val, score=parsed_new_score}]})
     on ok
         toast ok ("Created sorted set key '" + new_key.trim() + "'")
         if new_ttl > 0: apply_new_ttl(k=new_key.trim())
         if new_ttl <= 0: finish_new(k=new_key.trim())
     on err: toast error ("redis_zadd: " + err.message)
 
-action create_stream() = call hero_db.kvs.stream_add(req={db=db, key=new_key.trim(), fields={"message": new_val}})
+action create_stream() = call blood_db.kvs.stream_add(req={db=db, key=new_key.trim(), fields={"message": new_val}})
     on ok
         toast ok ("Created stream key '" + new_key.trim() + "' (" + result + ")")
         if new_ttl > 0: apply_new_ttl(k=new_key.trim())
         if new_ttl <= 0: finish_new(k=new_key.trim())
     on err: toast error ("stream_add: " + err.message)
 
-action scan_by_type(tp: string, pat: string) = call hero_db.kvs.redis_exec(req={db=db, command="SCAN " + cursor + " MATCH " + pat + " COUNT " + string(page_limit) + " TYPE " + tp})
+action scan_by_type(tp: string, pat: string) = call blood_db.kvs.redis_exec(req={db=db, command="SCAN " + cursor + " MATCH " + pat + " COUNT " + string(page_limit) + " TYPE " + tp})
     on ok
         set typed_keys = result.result.contains(",[") ? json.decode("[" + result.result.substring(result.result.indexOf(",[") + 2).replace("]]", "]"), [string]).orValue([]) : []
     on err: toast error ("SCAN TYPE: " + err.message)
 
-action delete_pattern_keys() = call hero_db.kvs.redis_exec(req={db=db, command="DEL " + raw_keys.join(" ")})
+action delete_pattern_keys() = call blood_db.kvs.redis_exec(req={db=db, command="DEL " + raw_keys.join(" ")})
     on ok
         set ask_del_pattern = false
         set sel_key = ""
@@ -126,7 +126,7 @@ action delete_pattern_keys() = call hero_db.kvs.redis_exec(req={db=db, command="
         toast ok ("Deleted " + string(size(raw_keys)) + " key(s) matching '" + eff_pattern + "'")
     on err: toast error ("DEL pattern: " + err.message)
 
-action delete_one() = call hero_db.kvs.redis_del(req={db=db, key=del_key})
+action delete_one() = call blood_db.kvs.redis_del(req={db=db, key=del_key})
     on ok
         if sel_key == del_key: set sel_key = ""
         toast ok ("Deleted key '" + del_key + "'")
@@ -201,7 +201,7 @@ DbFrame active="keys" db=db crumbs=[{label="Databases", to="main"}, {label="Keys
     # Above the two cards: on a phone they stack, and the error sat under the
     # namespaces, out of sight.
     if scanned.?error.hasValue()
-        LoadError of=scanned title="SCAN failed" method="hero_db.kvs.redis_scan" retry=true
+        LoadError of=scanned title="SCAN failed" method="blood_db.kvs.redis_scan" retry=true
             on retry: reload scanned
     Grid columns=2 min=280 gap=4
         Card title="Namespaces (colon-delimited)"
@@ -269,8 +269,9 @@ DbFrame active="keys" db=db crumbs=[{label="Databases", to="main"}, {label="Keys
                     TextInput value<=>new_score_txt placeholder="1.0" mono=true
             Field (new_kind == "string" ? "String Value" : new_kind == "hash" ? "Field Value" : new_kind == "list" ? "Initial Element" : new_kind == "stream" ? "Initial Entry Message" : "Initial Member")
                 TextArea value<=>new_val rows=3 placeholder="Enter initial payload…"
-            Field "Optional TTL in seconds (0 = persistent)"
-                NumberInput value<=>new_ttl min=0 max=315360000 step=60 width="160px"
+            if new_kind == "string"
+                Field "Optional TTL in seconds (0 = persistent)"
+                    NumberInput value<=>new_ttl min=0 max=315360000 step=60 width="160px"
         slot actions
             Button "Cancel"
                 on click: set show_new = false

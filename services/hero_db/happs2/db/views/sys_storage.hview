@@ -7,26 +7,30 @@ view sys_storage "Storage & Compaction"
 
 import "widgets/frame"
 
-use hero_db.system
-use hero_db.kvs
+use blood_db.system
+use blood_db.kvs
 
 state db: int = 0 route
 state ask_compact: bool = false
 state compact_all: bool = false
 state last_compact_msg: string = ""
 
-query db_keys = hero_db.system.server_dbsize(req={db=db})
+query db_keys = blood_db.system.server_dbsize(req={db=db})
     refresh every 15s
-query dbs = hero_db.kvs.database_list()
+query dbs = blood_db.kvs.database_list()
     refresh every 15s
-query rinfo = hero_db.kvs.redis_info()
+query health = blood_db.system.server_health()
     refresh every 15s
-query pinfo = hero_db.system.server_info(req={db=db, section="persistence"})
+query rinfo = blood_db.kvs.redis_info()
+    refresh every 15s
+query pinfo = blood_db.system.server_info(req={db=db, section="persistence"})
     refresh every 20s
-query kinfo = hero_db.system.server_info(req={db=db, section="keyspace"})
+query kinfo = blood_db.system.server_info(req={db=db, section="keyspace"})
     refresh every 20s
 
-action compact_selected() = call hero_db.system.server_compact(req={db=db})
+fn fmt_bytes(b: int) -> string = b >= 1073741824 ? string(b / 1073741824) + "." + string((b % 1073741824) / 107374182) + " GB" : b >= 1048576 ? string(b / 1048576) + "." + string((b % 1048576) / 104858) + " MB" : b >= 1024 ? string(b / 1024) + " KB" : string(b) + " B"
+
+action compact_selected() = call blood_db.system.server_compact(req={db=db})
     on ok
         set ask_compact = false
         set last_compact_msg = "Compacted db " + string(db) + ": " + result
@@ -35,7 +39,7 @@ action compact_selected() = call hero_db.system.server_compact(req={db=db})
         toast ok ("Storage compaction finished on db " + string(db))
     on err: toast error ("server_compact: " + err.message)
 
-action compact_server() = call hero_db.system.server_compact(req={})
+action compact_server() = call blood_db.system.server_compact(req={})
     on ok
         set ask_compact = false
         set last_compact_msg = "Compacted all open databases: " + result
@@ -62,7 +66,7 @@ DbFrame active="sys_storage" db=db crumbs=[{label="Databases", to="main"}, {labe
     Dashboard columns=3
         StatCard label=("Keys in db " + string(db)) value=string(db_keys.?value.orValue(0)) hint="server_dbsize" tone="info"
         StatCard label="Storage Footprint" value=rinfo.?value.?stats.?db_size.orValue("—") hint="on-disk / engine size" tone="info"
-        StatCard label="Resident Memory" value=rinfo.?value.?stats.?memory.orValue("—") hint="allocated engine memory" tone="success"
+        StatCard label="Resident Memory" value=(health.?value.hasValue() ? fmt_bytes(health.?value.?used_memory_bytes.orValue(0)) : "—") hint="allocated engine memory" tone="success"
 
     Card title="Online Storage Compaction & Snapshot (server_compact)"
         Column gap=3

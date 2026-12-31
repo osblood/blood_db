@@ -8,7 +8,7 @@ view sys_config "Config & Lifecycle"
 
 import "widgets/frame"
 
-use hero_db.system
+use blood_db.system
 
 state db: int = 0 route
 state cfg_pattern: string = "*"
@@ -21,9 +21,9 @@ state ask_cfg_save: bool = false
 state ask_flush: bool = false
 state ask_shutdown: bool = false
 
-query cfg_raw = hero_db.system.server_config_get(pattern=(cfg_pattern.trim() == "" ? "*" : cfg_pattern.trim()))
+query cfg_raw = blood_db.system.server_config_get(pattern=(cfg_pattern.trim() == "" ? "*" : cfg_pattern.trim()))
     debounce 300ms
-query cur_size = hero_db.system.server_dbsize(req={db=db})
+query cur_size = blood_db.system.server_dbsize(req={db=db})
     refresh every 15s
 
 let arr = json.decode(cfg_raw.?value.orValue("[]"), [string]).orValue([])
@@ -31,7 +31,7 @@ let pair_count = size(arr) / 2
 let cfg_rows = lists.range(pair_count).map(i, {param=arr.slice(i * 2, i * 2 + 1).first().orValue(""), val=arr.slice(i * 2 + 1, i * 2 + 2).first().orValue("")})
 let key_cnt = cur_size.?value.orValue(0)
 
-action save_cfg() = call hero_db.system.server_config_set(req={key=edit_key.trim(), value=edit_val})
+action save_cfg() = call blood_db.system.server_config_set(req={key=edit_key.trim(), value=edit_val})
     on ok
         set ask_cfg_save = false
         reload cfg_raw
@@ -40,17 +40,17 @@ action save_cfg() = call hero_db.system.server_config_set(req={key=edit_key.trim
         set edit_val = ""
     on err: toast error ("server_config_set: " + err.message)
 
-action flush_selected_db() = call hero_db.system.server_flushdb(req={db=db})
+action flush_selected_db() = call blood_db.system.server_flushdb(req={db=db})
     on ok
         set ask_flush = false
         reload cur_size
         toast ok ("Flushed isolated database db " + string(db))
     on err: toast error ("server_flushdb: " + err.message)
 
-action halt_daemon() = call hero_db.system.server_shutdown()
+action halt_daemon() = call blood_db.system.server_shutdown()
     on ok
         set ask_shutdown = false
-        toast error "hero_db daemon shutdown initiated"
+        toast error "blood_db daemon shutdown initiated"
     on err: toast error ("server_shutdown: " + err.message)
 
 DbFrame active="sys_config" db=db crumbs=[{label="Databases", to="main"}, {label="System", to="sys_health"}, {label="Config & Danger Zone", to=""}]
@@ -93,7 +93,7 @@ DbFrame active="sys_config" db=db crumbs=[{label="Databases", to="main"}, {label
 
     Card title="Danger Zone (Destructive Operations)"
         Column gap=3
-            Alert "Operations in this section erase database keys or stop the hero_db daemon for every client on this node." title="High-Impact Administrative Controls" tone="danger"
+            Alert "Operations in this section erase database keys or stop the blood_db daemon for every client on this node." title="High-Impact Administrative Controls" tone="danger"
 
             # 1. Flush Selected Database — strictly disabled/blocked on db 0!
             Card title=("Flush Database · db " + string(db))
@@ -111,15 +111,15 @@ DbFrame active="sys_config" db=db crumbs=[{label="Databases", to="main"}, {label
                             on click: set ask_flush = true
 
             # 2. Shutdown Server — requires typing "SHUTDOWN" verbatim!
-            Card title="Shutdown hero_db Server"
+            Card title="Shutdown blood_db Server"
                 Row gap=3 align=center wrap=true
                     Column gap=1 grow=1
-                        Text "Gracefully terminate the hero_db server process (SHUTDOWN)" weight=bold
-                        Text "Flushes pending writes and stops hero_db on this node. Requires typing SHUTDOWN verbatim to unlock confirmation." tone=mut size=14
+                        Text "Gracefully terminate the blood_db server process (SHUTDOWN)" weight=bold
+                        Text "Flushes pending writes and stops blood_db on this node. Requires typing SHUTDOWN verbatim to unlock confirmation." tone=mut size=14
                     Button "Shutdown Server…" tone=danger
                         on click: set ask_shutdown = true
 
-    Confirm ("Update runtime config '" + edit_key + "'?") open=ask_cfg_save effect=("Executes CONFIG SET " + edit_key + " " + edit_val + " on the live hero_db server.") object=[["Parameter", edit_key], ["New Value", edit_val]] verb="Apply Config" tone="primary"
+    Confirm ("Update runtime config '" + edit_key + "'?") open=ask_cfg_save effect=("Executes CONFIG SET " + edit_key + " " + edit_val + " on the live blood_db server.") object=[["Parameter", edit_key], ["New Value", edit_val]] verb="Apply Config" tone="primary"
         on cancel: set ask_cfg_save = false
         on confirm: save_cfg()
 
@@ -128,6 +128,6 @@ DbFrame active="sys_config" db=db crumbs=[{label="Databases", to="main"}, {label
         on confirm
             if db > 0: flush_selected_db()
 
-    Confirm "Shutdown hero_db server?" open=ask_shutdown effect="Terminates the running hero_db daemon for every app and service on this Hero node until restarted via hero_proc." object=[["Service", "hero_db"], ["Impact", "All open databases go offline"]] verb="Shutdown Server" tone="danger" type="SHUTDOWN"
+    Confirm "Shutdown blood_db server?" open=ask_shutdown effect="Terminates the running blood_db daemon for every app and service on this Hero node until restarted via hero_proc." object=[["Service", "blood_db"], ["Impact", "All open databases go offline"]] verb="Shutdown Server" tone="danger" type="SHUTDOWN"
         on cancel: set ask_shutdown = false
         on confirm: halt_daemon()
