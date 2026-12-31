@@ -175,7 +175,7 @@ priv fn for_programs(at: db.redis.Places, router: rpcbin.Peer, session: std.sync
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.tasks.PoolTasks } {
+    provide { std.sys.Host, std.tasks.PoolTasks, mac_proc.MacProcSys } { provide { mac_proc.Proc } {
         let args = std.os.args()
         // All of services/hero_db is in this program: see gen/carried.blood.
         let about = about(provide { Inside } { carried() })
@@ -187,5 +187,5 @@ pub fn main() -> u8 {
         // First the standard commands: none of them opens a database or makes a file.
         if command_line.standard(about, args) is .Some(code) { return code }
         if args == ["--server"] { provide { std.sys.Signals.Live } { serve(about) } } else { call(args) }
-    }
+    } }
 }

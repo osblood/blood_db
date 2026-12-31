@@ -1,5 +1,5 @@
 Workspace {
     toolchain: "0.0.28"
-    members: ["server", "lib/rpcbin", "lib/command_line", "lib/space", "lib/numbers", "lib/datatypes", "lib/reply", "lib/graph_store", "lib/vectors", "lib/commands", "lib/database", "lib/resp"]
+    members: ["server", "lib/rpcbin", "lib/mac_proc", "lib/command_line", "lib/space", "lib/numbers", "lib/datatypes", "lib/reply", "lib/graph_store", "lib/vectors", "lib/commands", "lib/database", "lib/resp"]
     grants: []
 }

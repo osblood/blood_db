@@ -7,6 +7,7 @@ Package {
     deps: [
         Dep { name: "rpcbin" },
         Dep { name: "command_line" },
+        Dep { name: "mac_proc", allow_ffi: true },
         Dep { name: "space", source: .Path { path: "../lib/space" }, caps: [.Fs] },
         Dep { name: "vectors", source: .Path { path: "../lib/vectors" }, caps: [.Fs] },
         Dep { name: "resp", source: .Path { path: "../lib/resp" } },
