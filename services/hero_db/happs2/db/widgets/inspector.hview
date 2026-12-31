@@ -1,0 +1,229 @@
+# Key Inspector slide-over drawer (DB-KEY-S03) and shared KVS KeyPickerBar:
+# Inspects key type, TTL, secret masking (UI-R09), type-aware value preview,
+# TTL setting (EXPIRE), deep-link routing to type editors, and safe deletion.
+
+use hero_db.kvs
+
+component KeyPickerBar(db: int = 0, want_type: string = "string", placeholder: string = "Enter or choose a key…")
+    bind key_name: string
+    event reload_key()
+    state draft: string = ""
+    query scanned = hero_db.kvs.redis_scan(req={db=db, cursor="0", pattern="*", count=80})
+    # Kept current: a Save in the editor under this bar makes the key, and the
+    # bar said "type: none · not yet created" until Load Key (17 Dec).
+    query ktype = hero_db.kvs.redis_key_type(req={db=db, key=key_name})
+        when key_name != ""
+        refresh every 3s
+    query kttl = hero_db.kvs.redis_ttl(req={db=db, key=key_name})
+        when key_name != ""
+        refresh every 3s
+
+    let key_opts = [""] + scanned.?value.?keys.orValue([])
+    let actual_type = string(ktype.?value.orValue("none"))
+    let ttl_val = kttl.?value.orValue(-2)
+    let wrong_type = key_name != "" && actual_type != "none" && want_type != "" && actual_type != want_type && !(want_type == "set_or_zset" && actual_type in ["set", "zset"])
+
+    Card title="Target Key"
+        Column gap=3
+            Row gap=2 align=end wrap=true
+                Field ("Pick scanned key in db " + string(db))
+                    Select key_opts labels=(["Choose from scanned keys…"] + scanned.?value.?keys.orValue([])) value=key_name width="280px"
+                        on change
+                            if value != "": set key_name = value
+                Field "Or enter exact key"
+                    TextInput value<=>draft placeholder="e.g. app:config or my_str" mono=true
+                        on enter
+                            if draft.trim() != "": set key_name = draft.trim()
+                Button "Load Key" tone=primary icon="search" disabled=(draft.trim() == "" && key_name == "")
+                    on click
+                        if draft.trim() != "": set key_name = draft.trim()
+                        reload ktype
+                        reload kttl
+                        emit reload_key()
+                Button "Refresh Scan" icon="refresh"
+                    on click
+                        reload scanned
+                        if key_name != "": reload ktype
+                        if key_name != "": reload kttl
+                        emit reload_key()
+            if key_name != ""
+                Row gap=2 align=center wrap=true
+                    Text "Selected:" tone=mut size=12
+                    Text key_name weight=bold mono=true
+                    Pill ("type: " + actual_type) tone=(actual_type == "none" ? "warning" : wrong_type ? "danger" : "accent")
+                    Pill (ttl_val == -1 ? "TTL: persistent" : ttl_val == -2 ? "not yet created" : "TTL: " + string(ttl_val) + "s") tone=(ttl_val > 0 ? "info" : "neutral")
+                    CopyButton key_name label="Copy key" size="sm"
+            if wrong_type
+                Alert ("Key '" + key_name + "' holds type '" + actual_type + "', not '" + want_type + "'. Open its matching type editor to avoid WRONGTYPE errors.") title="Key Type Mismatch" tone="warning"
+                Row gap=2
+                    Button ("Open '" + actual_type + "' Editor →") size=sm tone=primary
+                        on click: browse ((actual_type == "hash" ? "hashes" : actual_type == "list" ? "lists" : actual_type in ["set", "zset"] ? "sets" : actual_type == "stream" ? "streams" : "strings") + "?key=" + key_name + (db > 0 ? "&db=" + string(db) : ""))
+
+component KeyInspector(db: int = 0, key_name: string = "", open: bool = false)
+    event close()
+    event deleted(k: string)
+    event updated()
+
+    state ttl_secs: int = 3600
+    state edit_val: string = ""
+    state edit_dirty: bool = false
+    state ask_del: bool = false
+
+    let active = open && key_name != ""
+
+    query ktype = hero_db.kvs.redis_key_type(req={db=db, key=key_name})
+        when active
+    query kttl = hero_db.kvs.redis_ttl(req={db=db, key=key_name})
+        when active
+    query sget = hero_db.kvs.redis_get(req={db=db, key=key_name})
+        when active && ktype.?value.orValue("none") == "string"
+    query hall = hero_db.kvs.redis_hgetall(req={db=db, key=key_name})
+        when active && ktype.?value.orValue("none") == "hash"
+    query lvals = hero_db.kvs.redis_lrange(req={db=db, key=key_name, start=0, stop=19})
+        when active && ktype.?value.orValue("none") == "list"
+    query smems = hero_db.kvs.redis_smembers(req={db=db, key=key_name})
+        when active && ktype.?value.orValue("none") == "set"
+    query zmems = hero_db.kvs.redis_zrange(req={db=db, key=key_name, start=0, stop=19})
+        when active && ktype.?value.orValue("none") == "zset"
+    query sents = hero_db.kvs.stream_range(req={db=db, key=key_name, start="-", end="+", count=10})
+        when active && ktype.?value.orValue("none") == "stream"
+
+    fn is_secret_name(n: string) -> bool = n.lowerAscii().contains("secret") || n.lowerAscii().contains("password") || n.lowerAscii().contains("passwd") || n.lowerAscii().contains("token") || n.lowerAscii().contains("api_key") || n.lowerAscii().contains("apikey") || n.lowerAscii().contains("private_key") || n.lowerAscii().contains("credential")
+
+    let kt = string(ktype.?value.orValue("none"))
+    let ttl = kttl.?value.orValue(-2)
+    let secret = is_secret_name(key_name)
+    let str_val = sget.?value.?value.orValue("")
+    let hash_map = hall.?value.?fields.orValue({})
+    let hash_rows = hash_map.map(f, {field=f, value=hash_map[?f].orValue("")})
+    let list_rows = lvals.?value.?values.orValue([])
+    let set_rows = smems.?value.?members.orValue([])
+    let zset_rows = zmems.?value.orValue([])
+    let stream_rows = sents.?value.?entries.orValue([])
+    let editor_route = (kt == "hash" ? "hashes" : kt == "list" ? "lists" : kt in ["set", "zset"] ? "sets" : kt == "stream" ? "streams" : "strings") + "?key=" + key_name + (db > 0 ? "&db=" + string(db) : "")
+
+    action apply_ttl() = call hero_db.kvs.redis_expire(req={db=db, key=key_name, seconds=ttl_secs})
+        on ok
+            reload kttl
+            emit updated()
+            toast ok (result ? "TTL set to " + string(ttl_secs) + "s on " + key_name : "Key not found for EXPIRE")
+        on err: toast error ("redis_expire: " + err.message)
+
+    action save_str() = call hero_db.kvs.redis_set(req={db=db, key=key_name, value=edit_val})
+        on ok
+            set edit_dirty = false
+            reload sget
+            emit updated()
+            toast ok ("Saved string key " + key_name)
+        on err: toast error ("redis_set: " + err.message)
+
+    action remove_key() = call hero_db.kvs.redis_del(req={db=db, key=key_name})
+        on ok
+            set ask_del = false
+            toast ok ("Deleted key " + key_name)
+            emit deleted(k=key_name)
+        on err: toast error ("redis_del: " + err.message)
+
+    El style="display:contents"
+        Drawer ("Inspect Key · " + key_name) open=open width=520
+            on close: emit close()
+            Column gap=3
+                Row gap=2 align=center wrap=true
+                    Pill ("db " + string(db)) tone="info"
+                    Pill ("type: " + kt) tone=(kt == "none" ? "warning" : "accent")
+                    Pill (ttl == -1 ? "No expiry (-1)" : ttl == -2 ? "Missing (-2)" : "TTL " + string(ttl) + "s") tone=(ttl > 0 ? "success" : "neutral")
+                    if secret
+                        Pill "Sensitive key (masked)" tone="warning"
+                    CopyButton key_name label="Copy name" size="sm"
+
+                KeyValue [["Database", "db " + string(db)], ["Key", key_name], ["Data Type", kt], ["TTL Status", ttl == -1 ? "Persistent (no expiry)" : ttl == -2 ? "Key does not exist" : string(ttl) + " seconds remaining"]]
+
+                if kt != "none"
+                    Card title="Expiration (TTL)"
+                        Row gap=2 align=end wrap=true
+                            Field "Seconds until expiry"
+                                NumberInput value<=>ttl_secs min=1 max=315360000 step=60 width="150px"
+                            Button "Set Expiry (EXPIRE)" size=sm tone=primary disabled=apply_ttl.running
+                                on click: apply_ttl()
+
+                if kt == "string"
+                    Card title="String Value"
+                        Column gap=2
+                            if secret
+                                Masked value=str_val
+                            else
+                                Code source=str_val lang=(str_val.trim().startsWith("{") || str_val.trim().startsWith("[") ? "json" : "plain")
+                                CopyButton str_val label="Copy value" size="sm"
+                            Divider
+                            Field "Quick update string value"
+                                TextArea value<=>edit_val rows=3 placeholder="Enter replacement value…"
+                                    on input: set edit_dirty = true
+                            Row gap=2
+                                Button "Load Current into Editor" size=sm
+                                    on click
+                                        set edit_val = str_val
+                                        set edit_dirty = false
+                                Button "Save String (SET)" size=sm tone=primary disabled=(!edit_dirty || save_str.running)
+                                    on click: save_str()
+                elif kt == "hash"
+                    Card title=("Hash Fields (" + string(size(hash_rows)) + ")")
+                        Column gap=2
+                            for r in hash_rows.slice(0, math.least(15, size(hash_rows))) key r.field max 15
+                                Row gap=2 align=center
+                                    Text r.field weight=bold mono=true
+                                    Spacer
+                                    if is_secret_name(r.field)
+                                        Masked value=r.value
+                                    else
+                                        Text (size(r.value) > 64 ? r.value.substring(0, 64) + "…" : r.value) mono=true tone=mut
+                            empty
+                                Note "Hash has no fields."
+                elif kt == "list"
+                    Card title=("List Elements (first " + string(size(list_rows)) + ")")
+                        Column gap=1
+                            for i, v in list_rows key string(i) + ":" + v max 20
+                                Row gap=2
+                                    Pill ("#" + string(i)) tone="neutral"
+                                    Text v mono=true
+                            empty
+                                Note "List is empty."
+                elif kt == "set"
+                    Card title=("Set Members (" + string(size(set_rows)) + ")")
+                        TagList set_rows max=20
+                elif kt == "zset"
+                    Card title=("Sorted Set Members (top " + string(size(zset_rows)) + ")")
+                        Column gap=1
+                            for z in zset_rows key z.member max 20
+                                Row gap=2
+                                    Text z.member mono=true
+                                    Spacer
+                                    Pill ("score " + string(z.score)) tone="accent"
+                            empty
+                                Note "Sorted set is empty."
+                elif kt == "stream"
+                    Card title=("Stream Entries (first " + string(size(stream_rows)) + ")")
+                        Column gap=2
+                            for e in stream_rows key e.id max 10
+                                Column gap=1
+                                    Pill e.id tone="info"
+                                    Text (e.fields.map(fk, fk + "=" + e.fields[?fk].orValue("")).join(", ")) mono=true size=14 tone=mut
+                            empty
+                                Note "Stream has no entries."
+                else
+                    EmptyState "This key does not exist or has expired in the selected database." icon="search"
+
+            slot actions
+                FormActions
+                    if kt != "none"
+                        Button "Open Full Type Editor →" tone=primary
+                            on click: browse editor_route
+                    Button "Close"
+                        on click: emit close()
+                    slot danger
+                        if kt != "none"
+                            Button "Delete Key" tone=danger icon="trash"
+                                on click: set ask_del = true
+
+        Confirm ("Delete key '" + key_name + "'?") open=ask_del effect=("Removes key '" + key_name + "' from db " + string(db) + " immediately. This cannot be undone.") object=[["Database", "db " + string(db)], ["Key", key_name], ["Type", kt]] verb="Confirm Delete" tone="danger"
+            on cancel: set ask_del = false
+            on confirm: remove_key()

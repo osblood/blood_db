@@ -1,0 +1,145 @@
+namespace vectors
+
+@overflow(wrap)
+priv fn roll(mut seed: u64) -> u64 {
+    seed = seed + 0x9e37_79b9_7f4a_7c15
+    let h = (seed ^ (seed >> 30)) * 0xbf58_476d_1ce4_e5b9
+    h = (h ^ (h >> 27)) * 0x94d0_49bb_1331_11eb
+    h ^ (h >> 31)
+}
+
+/// Vectors around 20 middles, as embeddings of texts are.
+priv fn some_items(count: u64, dims: u64, mut seed: u64) -> Vec<Item> {
+    let same: u64 = 1
+    let middles: Vec<Vec<f32>> = [[(roll(mut same) % 2000).to_f32() / 1000.0 - 1.0 for _ in 0..dims] for _ in 0..20]
+    [Item { id: i.to_u32(), vector: [middles[i % 20][d] + (roll(mut seed) % 1000).to_f32() / 1000.0 - 0.5 for d in 0..dims] } for i in 0..count]
+}
+
+/// Of the ten nearest, so many in a hundred are found.
+priv fn recall(x: Index, asked: Vec<Item>) -> u64 {
+    let (good, all): (u64, u64) = (0, 0)
+    for q in asked {
+        let exact = x.look_at_all(q.vector.view_of(), 10)
+        for h in x.search(q.vector.view_of(), 10, 50) { for e in exact { if e.id == h.id { good += 1 } } }
+        all += exact.len()
+    }
+    good * 100 / all
+}
+
+test "distances are those of hero_db" {
+    let (a, b): (Vec<f32>, Vec<f32>) = ([1.0, 0.0], [0.0, 1.0])
+    assert between(Metric.Cosine, a.view_of(), length(a.view_of()), b.view_of(), length(b.view_of())) == 0.5
+    assert between(Metric.Euclidean, a.view_of(), 1.0, b.view_of(), 1.0) == 2.0
+    assert between(Metric.Manhattan, a.view_of(), 1.0, b.view_of(), 1.0) == 2.0
+    let zero: Vec<f32> = [0.0, 0.0]
+    assert between(Metric.Cosine, a.view_of(), 1.0, zero.view_of(), 0.0) == 0.0
+    for n in [3u64, 16, 21, 32, 45, 100] {
+        let p: Vec<f32> = [(i % 7).to_f32() for i in 0..n]
+        let q: Vec<f32> = [(i % 5).to_f32() for i in 0..n]
+        let (d, s): (f32, f32) = (0.0, 0.0)
+        for i in 0..n { d += p[i] * q[i]; s += (p[i] - q[i]) * (p[i] - q[i]) }
+        assert dot(p.view_of(), q.view_of()) == d
+        assert squares(p.view_of(), q.view_of()) == s
+    }
+}
+
+test "a search finds nearly all of the nearest" {
+    provide { std.tasks.PoolTasks } {
+        for m in [Metric.Cosine, Metric.Euclidean, Metric.Manhattan] {
+            let seed: u64 = 7
+            let x = Index.empty(m, 24).build([], some_items(3000, 24, mut seed), 100)
+            assert x.len() == 3000
+            assert recall(x, some_items(50, 24, mut seed)) >= 95
+        }
+    }
+}
+
+test "a graph that changes stays as good" {
+    provide { std.tasks.PoolTasks } {
+        let seed: u64 = 11
+        let items = some_items(3000, 16, mut seed)
+        let x = Index.empty(Metric.Euclidean, 16).build([], items, 100)
+        for round: u64 in 0..5 {
+            let gone: Set<u32> = []
+            for i: u64 in 0..300 { let _ = gone.insert((round * 300 + i).to_u32()) }
+            let added: Vec<Item> = [Item { id: (10_000 + round * 300).to_u32() + t.id, vector: t.vector.clone() } for t in some_items(300, 16, mut seed)]
+            x = x.build(gone, added, 100)
+            assert x.len() == 3000
+        }
+        for id in x.ids { assert id >= 1500 }
+        assert recall(x, some_items(50, 16, mut seed)) >= 93
+    }
+}
+
+priv fn shown(hits: Vec<Hit>) -> str { std.text.join([ "${h.id}" for h in hits], " ") }
+priv fn one(id: u32, a: f32, b: f32) -> Vec<Item> { [Item { id, vector: [a, b] }] }
+
+test "what changed after a build shows at once where it must, and after the next build for the rest" {
+    provide { std.sys.MemFs, std.tasks.PoolTasks } {
+        {
+        let v = Vectors.open(space.Space.open("/v", space.Options {})?)?
+        defer Vectors.close_quiet(move v)
+        v.create("a", 2, Metric.Euclidean, Breadth {}, 1)?
+        assert try { v.create("a", 2, Metric.Euclidean, Breadth {}, 1)?; false } catch { Refused { text } => text == "index 'a' already exists", _ => false }
+        assert try { let _ = v.search("a", [0.0, 0.0], 3)?; false } catch { NotBuilt {} => true, _ => false }
+        for i: u32 in 0..5 { v.add("a", one(i, i.to_f32(), 0.0), 1)? }
+        assert v.info("a")?.items == 5
+        assert v.info("a")?.needs_build
+        v.build("a", 1)?
+        assert !(v.info("a")?.needs_build)
+        assert shown(v.search("a", [0.0, 0.0], 3)?) == "0 1 2"
+        assert shown(v.search_by_id("a", 4, 2)?) == "3 2"
+        assert v.remove("a", 1, 1)?
+        assert !(v.remove("a", 1, 1)?)
+        v.add("a", one(2, 9.0, 0.0), 1)?
+        v.add("a", one(7, 0.5, 0.0), 1)?
+        assert shown(v.search("a", [0.0, 0.0], 5)?) == "0 3 4 2"
+        assert v.get("a", 7)? is .Some(_)
+        assert v.get("a", 1)? is .None
+        // The same from the disk.
+        }
+        {
+        let w = Vectors.open(space.Space.open("/v", space.Options {})?)?
+        defer Vectors.close_quiet(move w)
+        assert w.names() == ["a"]
+        assert w.info("a")?.items == 5
+        assert w.info("a")?.needs_build
+        assert shown(w.search("a", [0.0, 0.0], 5)?) == "0 3 4 2"
+        w.build("a", 1)?
+        assert shown(w.search("a", [0.0, 0.0], 5)?) == "0 7 3 4 2"
+        }
+        {
+        let u = Vectors.open(space.Space.open("/v", space.Options {})?)?
+        defer Vectors.close_quiet(move u)
+        assert !(u.info("a")?.needs_build)
+        assert shown(u.search("a", [0.0, 0.0], 5)?) == "0 7 3 4 2"
+        u.clear("a", 1)?
+        assert u.info("a")?.items == 0
+        assert u.remove_index("a", 1)?
+        assert !(u.remove_index("a", 1)?)
+        assert u.state.with { mut st => { let n: u64 = 0; st.space.prefix(b"", { _, _ => n += 1; true })?; n } } == 0
+        }
+    }
+}
+
+test "changes that come during a build are kept for the next one" {
+    provide { std.sys.MemFs, std.tasks.PoolTasks } {
+        let v = Vectors.open(space.Space.open("/v", space.Options {})?)?
+        defer Vectors.close_quiet(move v)
+        v.create("a", 2, Metric.Euclidean, Breadth {}, 1)?
+        for i: u32 in 0..4 { v.add("a", one(i, i.to_f32(), 0.0), 1)? }
+        // A build as in build_alone, with changes between its two halves.
+        v.state.with { mut st => st.shelves[0].during = .Some([]) }
+        let added: Vec<Item> = [Item { id: i.to_u32(), vector: [i.to_f32(), 0.0] } for i: u64 in 0..4]
+        v.add("a", one(0, 5.0, 0.0), 1)?
+        let _ = v.remove("a", 1, 1)?
+        v.add("a", one(8, 0.1, 0.0), 1)?
+        let (new, rows) = remake(Index.empty(Metric.Euclidean, 2), [], added, 100)
+        v.state.with { mut st => { st.finish(0, new, rows)?; st.replace_index(0, move new); st.space.commit(1)? } }
+        assert v.info("a")?.needs_build
+        assert shown(v.search("a", [0.0, 0.0], 9)?) == "2 3 0"
+        v.build("a", 1)?
+        assert shown(v.search("a", [0.0, 0.0], 9)?) == "8 2 3 0"
+        assert !(v.info("a")?.needs_build)
+    }
+}

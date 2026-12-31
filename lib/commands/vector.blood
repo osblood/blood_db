@@ -1,0 +1,189 @@
+namespace commands
+
+/// Every command on vectors has a short name too.
+priv fn vector_name(name: str) -> Option<str> {
+    let all = ["CREATE", "ADD", "ADDMULTI", "ADDBATCH", "GET", "DEL", "SEARCH", "SEARCHBYID", "BUILD", "INFO", "LIST", "DROP", "CLEAR", "EXISTS", "LEN"]
+    for s in all { if name == "VECTOR.$s" || name == "V$s" { return .Some(s.clone()) } }
+    .None
+}
+
+priv fn usage(name: str) -> (u64, str) {
+    match name {
+        "CREATE" => (2, "index_name dimensions [METRIC cosine|euclidean|manhattan] [EF_CONSTRUCTION n] [EF_SEARCH n]"),
+        "ADD" => (3, "index_name id [v1,v2,...]"),
+        "ADDMULTI" => (2, "index_name [[id,[v1,v2,...]],...]"),
+        "ADDBATCH" => (1, "index_name <binary_data>"),
+        "GET" | "DEL" | "EXISTS" => (2, "index_name id"),
+        "SEARCH" => (3, "index_name [v1,v2,...] k [EF_SEARCH n]"),
+        "SEARCHBYID" => (3, "index_name id k"),
+        "LIST" => (0, ""),
+        _ => (1, "index_name"),
+    }
+}
+
+/// Runs one command on the vectors of a database. It may take long, a build most of all, and holds nobody up meanwhile.
+/// None: this is no command on vectors.
+pub fn run_vector(v: vectors.Vectors, words: Vec<Vec<u8>>, now: u64) -> Option<reply.Reply> needs { std.sys.Fs, std.tasks.Tasks } {
+    if words.is_empty() { return .None }
+    let said = std.bytes.to_str(words[0].view_of()) catch { _ => return .None }
+    let Some(name) = vector_name(said.upper()) else { return .None }
+    let args = rest(words, 1)
+    let r = try { all_text(name, args)?; vector(v, name, args, now)? } catch {
+        datatypes.Refused { line } => reply.Reply.Error { text: line },
+        vectors.Refused { text } => reply.Reply.Error { text: "ERR $text" },
+        vectors.NotBuilt {} => {
+            let whose = if name.starts_with("SEARCH") { "index '${word(args, 0)}' " } else { "" }
+            reply.Reply.Error { text: "ERR $whose${vectors.NOT_BUILT}" }
+        },
+        space.Broken { text } => reply.Reply.Failure { text: "ERR database error: $text" },
+    }
+    .Some(r)
+}
+
+priv fn vector(v: vectors.Vectors, name: str, args: Vec<Vec<u8>>, now: u64) -> reply.Reply needs { std.sys.Fs, std.tasks.Tasks } fails { space.Broken, vectors.Refused, vectors.NotBuilt, datatypes.Refused } {
+    let (least, how) = usage(name)
+    if args.len() < least { fail bad("ERR wrong number of arguments for 'VECTOR.$name' command. Usage: VECTOR.$name $how") }
+    let index = if args.is_empty() { "" } else { word(args, 0) }
+    match name {
+        "CREATE" => {
+            let dims = numbers.natural_of(word(args, 1)) ?? 0
+            if dims == 0 { fail bad("ERR dimensions must be a positive integer") }
+            let metric = vectors.Metric.Cosine
+            let breadth = vectors.Breadth {}
+            let i: u64 = 2
+            while i < args.len() {
+                let option = upper(args, i)
+                if option != "METRIC" && option != "EF_CONSTRUCTION" && option != "EF_SEARCH" { fail bad("ERR unknown option '${word(args, i)}'") }
+                if i + 1 >= args.len() { fail bad("ERR $option requires a value") }
+                if option == "METRIC" {
+                    let Some(m) = vectors.metric_of(word(args, i + 1)) else { fail bad("ERR invalid distance metric: ${word(args, i + 1)}") }
+                    metric = m
+                } else {
+                    let n = numbers.natural_of(word(args, i + 1)) ?? 0
+                    if n == 0 { fail bad("ERR $option must be a positive integer") }
+                    if n > 100_000 { n = 100_000 }
+                    if option == "EF_SEARCH" { breadth.search = n } else { breadth.build = n }
+                }
+                i += 2
+            }
+            v.create(index, dims, metric, breadth, now)?
+            reply.ok()
+        },
+        "ADD" => {
+            let id = vector_id(args)?
+            let floats = vector_of(word(args, 2))?
+            v.add(index, [vectors.Item { id, vector: floats }], now)?
+            reply.ok()
+        },
+        "ADDMULTI" => {
+            let items = items_of(word(args, 1))?
+            v.add(index, items, now)?
+            reply.int(items.len())
+        },
+        "ADDBATCH" => {
+            if args.len() < 2 { fail bad("ERR VECTOR.ADDBATCH requires binary data as second argument") }
+            let (dims, items) = batch_of(args[1].view_of())?
+            let own = v.info(index)?.dims
+            if own != dims { fail bad("ERR dimension mismatch: index has $own dimensions, data has $dims") }
+            v.add(index, items, now)?
+            reply.int(items.len())
+        },
+        "GET" => match v.get(index, vector_id(args)?)? { .Some(floats) => reply.text(vector_text(floats)), .None => reply.Reply.Null },
+        "EXISTS" => reply.flag(v.get(index, vector_id(args)?)? is .Some(_)),
+        "DEL" => reply.flag(v.remove(index, vector_id(args)?, now)?),
+        "SEARCH" => {
+            let q = vector_of(word(args, 1))?
+            hits_reply(v.search(index, q.view_of(), how_many(args)?)?)
+        },
+        "SEARCHBYID" => { let id = vector_id(args)?; hits_reply(v.search_by_id(index, id, how_many(args)?)?) },
+        "BUILD" => { v.build(index, now)?; reply.ok() },
+        "INFO" => {
+            let i = v.info(index)?
+            reply.Reply.Array { items: [
+                reply.text("name"), reply.text(index), reply.text("dimensions"), reply.int(i.dims), reply.text("metric"), reply.text(i.metric.name()),
+                reply.text("n_items"), reply.int(i.items), reply.text("needs_build"), reply.flag(i.needs_build),
+                reply.text("ef_construction"), reply.int(i.breadth.build), reply.text("ef_search"), reply.int(i.breadth.search),
+            ] }
+        },
+        "LIST" => texts(v.names()),
+        "DROP" => reply.flag(v.remove_index(index, now)?),
+        "CLEAR" => { v.clear(index, now)?; reply.ok() },
+        _ => reply.int(v.info(index)?.items),
+    }
+}
+
+priv fn hits_reply(hits: Vec<vectors.Hit>) -> reply.Reply {
+    reply.Reply.Array { items: [reply.Reply.Array { items: [reply.int(h.id.to_u64()), reply.text(numbers.float32_text(h.distance))] } for h in hits] }
+}
+
+priv fn vector_id(args: Vec<Vec<u8>>) -> u32 fails { datatypes.Refused } {
+    let n = numbers.natural_of(word(args, 1)) ?? 0xffff_ffff_ffff
+    if n > 0xffff_ffff { fail bad("ERR id must be a non-negative integer") }
+    n.to_u32()
+}
+
+priv fn how_many(args: Vec<Vec<u8>>) -> u64 fails { datatypes.Refused } {
+    let n = numbers.natural_of(word(args, 2)) ?? 0
+    if n == 0 { fail bad("ERR k must be a positive integer") }
+    n
+}
+
+/// The numbers of a vector as JSON, each as short as it can be.
+pub fn vector_text(v: Vec<f32>) -> str {
+    let s = "["
+    for i in 0..v.len() {
+        if i > 0 { s.push(",") }
+        s.push(numbers.float32_json(v[i]))
+    }
+    s.push("]")
+    s
+}
+
+priv fn vector_of(json: str) -> Vec<f32> fails { datatypes.Refused } {
+    std.json.decode<Vec<f32>>(json) catch { e => fail bad("ERR invalid vector JSON: ${graph_store.json_fault(e)}") }
+}
+
+/// `[id, [v1, v2, ..]]`.
+priv struct Pair { priv id: u32, priv vector: Vec<f32> }
+
+impl std.Json for Pair {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) { std.Json.to_json(x.vector, mut out, mut at) }
+    fn from_json(bytes: [u8], mut at: u64) -> Pair fails { std.json.Bad } { std.Json.from_json_at(bytes, mut at, 0)? }
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> Pair fails { std.json.Bad } {
+        step(bytes, mut at, '[', "a pair `[id, vector]`")?
+        let id: u32 = std.Json.from_json_at(bytes, mut at, depth + 1)?
+        step(bytes, mut at, ',', "`,` and a vector")?
+        let vector: Vec<f32> = std.Json.from_json_at(bytes, mut at, depth + 1)?
+        step(bytes, mut at, ']', "`]` after the vector")?
+        Pair { id, vector }
+    }
+    fn absent() -> Pair fails { std.json.Bad } { fail std.json.Bad { at: 0, field: .None, expected: "a pair", found: .End } }
+}
+
+priv fn step(bytes: [u8], mut at: u64, c: u8, what: str) fails { std.json.Bad } {
+    let p = std.json.skip_ws(bytes, at)
+    if p >= bytes.len() || bytes[p] != c { fail std.json.Bad { at: p, field: .None, expected: what.clone(), found: .End } }
+    at = p + 1
+}
+
+priv fn items_of(json: str) -> Vec<vectors.Item> fails { datatypes.Refused } {
+    let all = std.json.decode<Vec<Pair>>(json) catch { e => fail bad("ERR invalid items JSON: ${graph_store.json_fault(e)}") }
+    [vectors.Item { id: p.id, vector: p.vector } for p in move all]
+}
+
+/// `count, dims`, then for each vector its id and its numbers: all four bytes, the lowest first.
+priv fn batch_of(b: [u8]) -> (u64, Vec<vectors.Item>) fails { datatypes.Refused } {
+    if b.len() < 8 { fail bad("ERR binary data too short for header") }
+    let (count, dims) = (vectors.u32_at(b, 0).to_u64(), vectors.u32_at(b, 4).to_u64())
+    if dims == 0 { fail bad("ERR dimensions must be > 0") }
+    // Both are below 2^32; so many bytes do not come in one command.
+    let wide = 4 + dims * 4
+    if count > 0 && wide > (0xffff_ffff_ffff_ffff - 8) / count { fail bad("ERR vector batch too large") }
+    if b.len() != 8 + count * wide { fail bad("ERR binary data size mismatch: expected ${8 + count * wide} bytes, got ${b.len()}") }
+    let items: Vec<vectors.Item> = []
+    for i in 0..count {
+        let at = 8 + i * wide
+        items.push(vectors.Item { id: vectors.u32_at(b, at), vector: [std.f32.from_bits(vectors.u32_at(b, at + 4 + d * 4)) for d in 0..dims] })
+    }
+    (dims, items)
+}

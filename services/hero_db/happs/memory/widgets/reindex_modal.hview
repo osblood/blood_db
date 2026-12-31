@@ -1,0 +1,155 @@
+# Collection Sync & Reindex Modal (MEM-COL-S03):
+# Target workspace selector, incremental vs full rebuild scope, extraction
+# pipeline toggles (Sidecar/Vectors, Q&A Extraction, Ontology Graph),
+# chunking policy validation, server dry-run workload preview
+# (`settings.reindex_preview`), and destructive rebuild confirmation gate.
+
+use hero_memory.workspace
+use hero_memory.settings
+use hero_memory.qa
+use hero_memory.ontology
+
+component ReindexModal(open: bool = false, ws: string = "default", sids: [string] = [], label: string = "")
+    event close()
+    event started(job_key: string, ws: string)
+
+    state target_ws: string = ""
+    state scope: string = "incremental"
+    state run_qa: bool = True
+    state embed_only: bool = False
+    state run_graph: bool = False
+    state chunk_size_txt: string = "512"
+    state chunk_overlap_txt: string = "64"
+    state confirm_force: bool = False
+    state err_msg: string = ""
+
+    state prev_ready: bool = False
+    state prev_cols: int = 0
+    state prev_cols_todo: int = 0
+    state prev_pages: int = 0
+    state prev_pages_todo: int = 0
+    state prev_pct: int = 0
+    state prev_rows: [{sid: string, cause: string, pages_to_index: int, pages_total: int}] = []
+
+    let eff_ws = target_ws != "" ? target_ws : (ws != "" ? ws : "default")
+    let force_mode = scope == "rebuild"
+    let chunk_ok = chunk_size_txt.trim().matches("^[0-9]+$") && chunk_overlap_txt.trim().matches("^[0-9]+$")
+    let chunk_size = chunk_ok ? int(chunk_size_txt.trim()) : -1
+    let chunk_overlap = chunk_ok ? int(chunk_overlap_txt.trim()) : -1
+    let size_valid = chunk_size >= 128 && chunk_size <= 4096
+    let overlap_valid = chunk_overlap >= 0 && chunk_overlap < chunk_size
+    let policy_valid = chunk_ok && size_valid && overlap_valid
+    let has_stage = run_qa || embed_only || run_graph
+
+    query ws_list = hero_memory.workspace.workspace_list_full()
+        when open
+        remote
+
+    let ws_items = ws_list.?value.orValue([])
+    let ws_names = ws_items.map(w, w.name)
+    let ws_choices = size(ws_names) > 0 ? ws_names : [eff_ws]
+    let ws_hint = ws_items.filter(w, w.name == eff_ws).map(w, "Model: " + w.embedder_model + " · " + string(w.embed_dim) + " dims").first().orValue("Isolated vector & sidecar index")
+    let target_desc = label != "" ? label : (size(sids) == 1 ? sids.first().orValue("") : string(size(sids)) + " collections")
+
+    action run_preview = call hero_memory.settings.reindex_preview(req={workspace=eff_ws, sids=sids})
+        remote
+        on ok
+            set prev_ready = True
+            set prev_cols = result.?collections.orValue(0)
+            set prev_cols_todo = result.?collections_to_index.orValue(0)
+            set prev_pages = result.?pages_total.orValue(0)
+            set prev_pages_todo = result.?pages_to_index.orValue(0)
+            set prev_pct = int(result.?percent.orValue(0.0))
+            set prev_rows = (size(result.?rows.orValue([])) > 8 ? result.?rows.orValue([]).slice(0, 8) : result.?rows.orValue([])).map(r, {sid=r.sid, cause=r.?cause.orValue("up_to_date"), pages_to_index=r.?pages_to_index.orValue(0), pages_total=r.?pages_total.orValue(0)})
+        on err: set err_msg = err.message
+
+    action launch_qa = call hero_memory.qa.qa_extract_start(req={workspace=eff_ws, collections=sids, force=force_mode, embed_only=(embed_only && !run_qa)})
+        remote
+        on ok
+            toast ok ("Started indexing job " + result.key)
+            emit started(job_key=result.key, ws=eff_ws)
+            emit close()
+        on err: set err_msg = err.message
+
+    action launch_graph = call hero_memory.ontology.ontology_extract_start(req={workspace=eff_ws, collections=sids, force=force_mode})
+        remote
+        on ok
+            if !run_qa && !embed_only: toast ok ("Started ontology job " + result.key)
+            if !run_qa && !embed_only: emit started(job_key=result.key, ws=eff_ws)
+            if !run_qa && !embed_only: emit close()
+        on err: set err_msg = err.message
+
+    action execute_run = local
+        do
+            set err_msg = ""
+            set confirm_force = False
+            if run_graph: launch_graph()
+            if run_qa || embed_only: launch_qa()
+
+    El tag="span"
+        Modal title=("Sync & Reindex · " + target_desc) open=(open && !confirm_force) width=620
+            on close: emit close()
+            Column gap=3
+                if err_msg != ""
+                    LoadError text=err_msg title="Indexing request failed" method="hero_memory.qa.qa_extract_start"
+                if size(sids) == 0
+                    Banner "Select at least one collection before starting an indexing job." tone=warning
+                Row gap=3 wrap=true
+                    Field "Target Workspace" hint=ws_hint
+                        Select ws_choices value=eff_ws width="240px"
+                            on change
+                                set target_ws = value
+                                set prev_ready = False
+                    Field "Indexing Scope" hint=(force_mode ? "Re-processes every page regardless of etag" : "Processes added or modified pages only")
+                        Segmented ["incremental", "rebuild"] labels=["Incremental", "Full Rebuild"] value<=>scope
+                if force_mode
+                    Banner "Full Rebuild overwrites existing sidecar pairs and vector embeddings for these collections in the target workspace. Typed workspace confirmation is required." tone=warning
+                Card padding=3
+                    Column gap=2
+                        Heading "Extraction Pipelines" size=15.0
+                        Row gap=4 wrap=true
+                            Switch "Q&A Extraction + Dense Vectors" value<=>run_qa
+                            Switch "Embed Sidecars Only (fast)" value<=>embed_only
+                            Switch "Ontology & Graph Extraction" value<=>run_graph
+                        if not has_stage
+                            Text "Enable at least one pipeline stage to run." tone=danger size=14
+                Card padding=3
+                    Column gap=2
+                        Heading "Chunking & Window Policy" size=15.0
+                        Row gap=3 wrap=true
+                            Field "Target Chunk Size (tokens)" error=(!chunk_ok || !size_valid ? "Must be 128–4096 tokens" : "")
+                                TextInput value<=>chunk_size_txt mono=true label="Target Chunk Size"
+                            Field "Chunk Overlap (tokens)" error=(chunk_ok && size_valid && !overlap_valid ? "Overlap must be >= 0 and strictly less than chunk size" : "")
+                                TextInput value<=>chunk_overlap_txt mono=true label="Chunk Overlap"
+                Card padding=3
+                    Column gap=2
+                        Row gap=2 align=center
+                            Heading "Dry-Run Workload Preview" size=15.0
+                            Spacer
+                            Button (run_preview.running ? "Calculating…" : "Dry-Run Preview") icon="refresh" size=sm disabled=(run_preview.running || size(sids) == 0)
+                                on click: run_preview()
+                        if run_preview.running
+                            Skeleton rows=2
+                        elif prev_ready
+                            Row gap=3 wrap=true
+                                Stat "Collections Affected" value=(string(prev_cols_todo) + " / " + string(prev_cols))
+                                Stat "Pages to Index" value=(string(force_mode ? prev_pages : prev_pages_todo) + " / " + string(prev_pages))
+                                Stat "Estimated Delta" value=(force_mode ? "100% (rebuild)" : string(prev_pct) + "%")
+                            for r in prev_rows key r.sid max 8
+                                Row gap=2 align=center
+                                    Code r.sid
+                                    Badge r.cause tone=(r.pages_to_index > 0 || force_mode ? "warning" : "success")
+                                    Text (string(force_mode ? r.pages_total : r.pages_to_index) + " of " + string(r.pages_total) + " pages") tone=mut size=14
+                        else
+                            Text "Click Dry-Run Preview to compute exact page delta without modifying storage." tone=mut size=14
+            slot actions
+                Button "Cancel"
+                    on click: emit close()
+                Button (launch_qa.running || launch_graph.running ? "Starting…" : force_mode ? "Review Full Rebuild…" : "Start Indexing") icon="play" tone=(force_mode ? "danger" : "primary") disabled=(launch_qa.running || launch_graph.running || size(sids) == 0 || !policy_valid || !has_stage)
+                    on click
+                        if force_mode: set confirm_force = True
+                        if !force_mode: execute_run()
+
+        Confirm open=(open && confirm_force) title="Force Full Rebuild?" effect="Full rebuild re-extracts and overwrites existing Q&A pairs, embeddings, and graph concepts for all pages in the selected scope." object=[["Collections", target_desc], ["Workspace", eff_ws], ["Mode", "Full Rebuild (force=true)"]] verb="Start Full Rebuild" tone=danger type=eff_ws
+            on confirm: execute_run()
+            on cancel: set confirm_force = False

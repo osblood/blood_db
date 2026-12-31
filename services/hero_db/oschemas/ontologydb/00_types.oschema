@@ -1,0 +1,52 @@
+# hero_db.ontologydb — ontology document types
+
+# acknowledgement; result is always "OK"
+OkResult = {
+  result: str # "OK"
+}
+
+# name, version and description of an ontology
+OntologyMetadata = {
+  name:        str # unique in db
+  version:     u32 # engine default=1
+  description: str # ""=none
+}
+
+# an entity type (node type) in an ontology
+OntologyConcept = {
+  id:          str
+  name:        str
+  description: str   # ""=none
+  aliases:     [str]
+  examples:    [str]
+}
+
+# a relation type (edge type) in an ontology
+OntologyEdge = {
+  id:          str
+  name:        str
+  description: str  # ""=none
+  directional: bool # engine default=true
+  inverse:     str  # inverse edge id; ""=none
+}
+
+# allowed link: source concept, edge, target concept
+OntologyRelationship = {
+  source_concept: str
+  edge:           str
+  target_concept: str
+  description:    str # ""=none
+  cardinality:    str # "one_to_one" | "one_to_many" | "many_to_one" | "many_to_many" (default)
+}
+
+# a complete ontology: concepts, edges and relationships
+OntologyDoc = {
+  metadata:      OntologyMetadata
+  concepts:      [OntologyConcept]
+  edges:         [OntologyEdge]
+  relationships: [OntologyRelationship]
+}
+
+# The number of a database; 0 is the admin database. A type of its own, so a call has
+# to name it: a plain `u32` that is left out means 0
+DbIndex = u32

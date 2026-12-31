@@ -1,0 +1,20 @@
+# hero_db.kvs — database lifecycle types (0=admin, protected)
+
+# one database slot of the server
+DatabaseEntry = {
+  number: u32 # 0=admin
+  name:   str # ""=unnamed
+  status: str # "active" | "inactive"
+}
+
+# all databases plus the one the session is on
+DatabaseListResult = {
+  databases:  [DatabaseEntry]
+  current_db: u32 # database the calling session is on
+}
+
+# status of one database
+DatabaseInfoResult = {
+  db_number: u32
+  status:    str # "active" | "inactive"
+}

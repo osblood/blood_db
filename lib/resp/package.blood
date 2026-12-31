@@ -1,0 +1,8 @@
+/// The protocol of Redis, versions 2 and 3: requests from bytes, and answers to bytes. No sockets.
+Package {
+    name: "resp"
+    deps: [
+        Dep { name: "reply", source: .Path { path: "../reply" } },
+        Dep { name: "numbers", source: .Path { path: "../numbers" } },
+    ]
+}

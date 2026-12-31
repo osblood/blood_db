@@ -1,0 +1,128 @@
+namespace datatypes
+
+/// Only after [[look]] of the same name.
+priv fn string_of(mut d: Db, key: [u8], head: Head) -> Vec<u8> needs { std.sys.Fs } fails { space.Broken } {
+    if head.n[1] == 0 { return d.held.view_of()[STRING_AT..].to_vec() }
+    d.space.get(under('V', key).view_of())? ?? []
+}
+
+/// Writes a string over `was`, whatever that is.
+priv fn put_string(mut d: Db, key: [u8], value: [u8], ends: u64, was: Option<Head>) needs { std.sys.Fs } fails { space.Broken } {
+    let there = false
+    if was is .Some(h) {
+        if h.family is .String {
+            there = true
+            if h.n[0] > 0 && h.n[0] != ends { d.space.delete(end_row(h.n[0], key).view_of())? }
+            if h.n[1] == 1 && value.len <= SHORT { d.space.delete(under('V', key).view_of())? }
+        } else { erase(mut d, key, h)? }
+    }
+    if ends > 0 { d.space.put(end_row(ends, key).view_of(), b"")? }
+    let long = value.len > SHORT
+    d.held.clear()
+    d.held.push_byte(1)
+    d.held.push_u64_le(ends)
+    d.held.push_byte(if long { 1 } else { 0 })
+    if long { d.space.put(under('V', key).view_of(), value)? } else { d.held.push_bytes(value) }
+    name_row(mut d.row, key)
+    d.space.put(d.row.view_of(), d.held.view_of())?
+    if !there { d.delta += 1 }
+}
+
+pub fn Db.get(mut d: Db, key: [u8]) -> Option<Vec<u8>> needs { std.sys.Fs } fails { space.Broken, Refused } {
+    let Some(head) = expect(mut d, key, .String)? else { return .None }
+    .Some(string_of(mut d, key, head)?)
+}
+
+/// As [[Db.get]], but another family is as nothing: so MGET does.
+pub fn Db.get_if_string(mut d: Db, key: [u8]) -> Option<Vec<u8>> needs { std.sys.Fs } fails { space.Broken } {
+    let Some(head) = look(mut d, key)? else { return .None }
+    if head.family is .String { .Some(string_of(mut d, key, head)?) } else { .None }
+}
+
+/// Which names [[Db.set]] writes: all, only new ones, or only those that are there.
+@derive(Copy)
+pub enum Only { All, New, There }
+
+/// Writes a string, over whatever the name holds. False: `only` kept it from that.
+pub fn Db.set(mut d: Db, key: [u8], value: [u8], until: Until, only: Only) -> bool needs { std.sys.Fs } fails { space.Broken } {
+    let was = look(mut d, key)?
+    match only { .All => (), .New => if was is .Some(_) { return false }, .There => if was is .None { return false } }
+    let ends: u64 = match until {
+        .Never => 0,
+        .At { ms } => ms,
+        .AsItWas => if was is .Some(h) && h.family is .String { h.n[0] } else { 0 },
+    }
+    put_string(mut d, key, value, ends, was)?
+    true
+}
+
+/// Writes a string over a string, and gives the old one.
+pub fn Db.get_set(mut d: Db, key: [u8], value: [u8]) -> Option<Vec<u8>> needs { std.sys.Fs } fails { space.Broken, Refused } {
+    let was = expect(mut d, key, .String)?
+    let old: Option<Vec<u8>> = if was is .Some(h) { .Some(string_of(mut d, key, h)?) } else { .None }
+    put_string(mut d, key, value, 0, was)?
+    old
+}
+
+
+pub fn Db.incr_by(mut d: Db, key: [u8], by: i64) -> i64 needs { std.sys.Fs } fails { space.Broken, Refused } {
+    let was = expect(mut d, key, .String)?
+    let old: i64 = if was is .Some(h) {
+        let Some(n) = numbers.int_of(string_of(mut d, key, h)?.view_of()) else { fail refused(NOT_INTEGER) }
+        n
+    } else { 0 }
+    let new = old.checked_add(by) catch { _ => fail refused(OVERFLOW) }
+    let text = std.bytes.of_str("$new")
+    put_string(mut d, key, text.view_of(), if was is .Some(h) { h.n[0] } else { 0 }, was)?
+    new
+}
+
+pub fn Db.incr_by_float(mut d: Db, key: [u8], by: f64) -> str needs { std.sys.Fs } fails { space.Broken, Refused } {
+    let was = expect(mut d, key, .String)?
+    let old: f64 = if was is .Some(h) {
+        let Some(x) = numbers.float_of(string_of(mut d, key, h)?.view_of()) else { fail refused(NOT_FLOAT) }
+        x
+    } else { 0.0 }
+    let new = old + by
+    if !std.f64.is_finite(new) { fail refused(NOT_FINITE) }
+    let text = numbers.float_text(new)
+    put_string(mut d, key, std.bytes.of_str(text).view_of(), if was is .Some(h) { h.n[0] } else { 0 }, was)?
+    text
+}
+
+/// The new length.
+pub fn Db.append(mut d: Db, key: [u8], more: [u8]) -> u64 needs { std.sys.Fs } fails { space.Broken, Refused } {
+    let was = expect(mut d, key, .String)?
+    let s: Vec<u8> = if was is .Some(h) { string_of(mut d, key, h)? } else { [] }
+    s.push_bytes(more)
+    put_string(mut d, key, s.view_of(), if was is .Some(h) { h.n[0] } else { 0 }, was)?
+    s.len()
+}
+
+/// Writes `part` from place `at` on, with zeros before it when the string is shorter. The new length.
+pub fn Db.set_range(mut d: Db, key: [u8], at: u64, part: [u8]) -> u64 needs { std.sys.Fs } fails { space.Broken, Refused } {
+    let was = expect(mut d, key, .String)?
+    let s: Vec<u8> = if was is .Some(h) { string_of(mut d, key, h)? } else { [] }
+    if part.len == 0 { return s.len() }
+    let b = std.bytes.Bytes.from_vec(move s)
+    if b.len() < at + part.len { b.resize(at + part.len, 0) }
+    b.copy_from_slice(at, part, 0, part.len)
+    put_string(mut d, key, b.view_of(), if was is .Some(h) { h.n[0] } else { 0 }, was)?
+    b.len()
+}
+
+pub fn Db.str_len(mut d: Db, key: [u8]) -> u64 needs { std.sys.Fs } fails { space.Broken, Refused } {
+    if d.get(key)? is .Some(v) { v.len() } else { 0 }
+}
+
+/// The bytes from `start` to `end`, both in it; below zero counts from the end.
+pub fn Db.get_range(mut d: Db, key: [u8], start: i64, end: i64) -> Vec<u8> needs { std.sys.Fs } fails { space.Broken, Refused } {
+    let Some(s) = d.get(key)? else { return [] }
+    let n = s.len().to_i64()
+    if n == 0 { return [] }
+    let from = if start < 0 { if start < 0 - n { 0 } else { n + start } } else { start }
+    // An end before the first byte is the first byte: so hero_db has it.
+    let to = if end < 0 { if end < 0 - n { 0 } else { n + end } } else if end > n - 1 { n - 1 } else { end }
+    if from > to || from >= n { return [] }
+    s.slice(from.to_u64(), to.to_u64() + 1)
+}

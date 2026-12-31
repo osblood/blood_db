@@ -1,0 +1,255 @@
+# hero_db.kvs — method inputs (db required on all key commands)
+
+# ── database ──────────────────────────────────────────────────────────────────
+# input of database_create
+DatabaseCreateReq = {
+  db?:             u32  # ?=auto
+  encryption_key?: str  # legacy; must be empty/absent
+  encrypted?:      bool # false or ?=unencrypted while at-rest encryption is off (hero_db#194); true is refused then
+}
+
+# input of redis_exec
+RedisExecReq = {
+  command: str # e.g. "SET k v"
+  db:      DbIndex
+}
+
+# input of command_exec
+CommandExecReq = {
+  db:   DbIndex
+  argv: [obin] # the command name, then its arguments
+}
+
+# ── keys & strings ────────────────────────────────────────────────────────────
+# input of redis_keys
+RedisKeysReq = {
+  pattern: str # glob; ""="*"
+  db:      DbIndex
+}
+
+# addresses one key in one database; used by many single-key commands
+RedisKeyReq = {
+  key: str
+  db:  DbIndex
+}
+
+# key and value to write
+RedisSetReq = {
+  key:   str
+  value: str
+  db:    DbIndex
+}
+
+# input of redis_expire
+RedisExpireReq = {
+  key:     str
+  seconds: u64
+  db:      DbIndex
+}
+
+# input of redis_incrby
+RedisIncrByReq = {
+  key:       str
+  increment: i64
+  db:        DbIndex
+}
+
+# input of redis_decrby
+RedisDecrByReq = {
+  key:       str
+  decrement: i64
+  db:        DbIndex
+}
+
+# input of redis_getrange
+RedisGetRangeReq = {
+  key:   str
+  start: i64 # 0-based; <0 from end
+  end:   i64 # inclusive; -1=end
+  db:    DbIndex
+}
+
+# input of redis_mset
+RedisMSetReq = {
+  pairs: [str] # flat k,v,...
+  db:    DbIndex
+}
+
+# input of redis_mget and redis_exists_many
+RedisMGetReq = {
+  keys: [str]
+  db:   DbIndex
+}
+
+# input of redis_scan
+RedisScanReq = {
+  cursor:  str # ""="0"
+  pattern: str # glob; ""=all
+  count:   u32 # 0=default
+  db:      DbIndex
+}
+
+# input of redis_ping
+RedisPingReq = {
+  message: str # ""="PONG"
+  db:      DbIndex
+}
+
+# ── hashes ────────────────────────────────────────────────────────────────────
+# input of redis_hset
+RedisHSetReq = {
+  key:   str
+  field: str
+  value: str
+  db:    DbIndex
+}
+
+# addresses one hash field
+RedisHFieldReq = {
+  key:   str
+  field: str
+  db:    DbIndex
+}
+
+# input of redis_hmset
+RedisHMSetReq = {
+  key:   str
+  pairs: [str] # flat field,val,...
+  db:    DbIndex
+}
+
+# input of redis_hmget
+RedisHMGetReq = {
+  key:    str
+  fields: [str]
+  db:     DbIndex
+}
+
+# input of redis_hincrby
+RedisHIncrByReq = {
+  key:       str
+  field:     str
+  increment: i64
+  db:        DbIndex
+}
+
+# ── lists ─────────────────────────────────────────────────────────────────────
+# input of redis_lpush and redis_rpush
+RedisListPushReq = {
+  key:   str
+  value: str
+  db:    DbIndex
+}
+
+# input of redis_lrange
+RedisLRangeReq = {
+  key:   str
+  start: i64 # 0-based; <0 from end
+  stop:  i64 # inclusive; -1=last
+  db:    DbIndex
+}
+
+# input of redis_lindex
+RedisLIndexReq = {
+  key:   str
+  index: i64 # 0-based; <0 from end
+  db:    DbIndex
+}
+
+# input of redis_lset
+RedisLSetReq = {
+  key:   str
+  index: i64
+  value: str
+  db:    DbIndex
+}
+
+# input of redis_lrem
+RedisLRemReq = {
+  key:   str
+  count: i64 # 0=all; >0 head-first; <0 tail-first
+  value: str
+  db:    DbIndex
+}
+
+# ── sets ──────────────────────────────────────────────────────────────────────
+# addresses one member of a set
+RedisSetMemberReq = {
+  key:    str
+  member: str
+  db:     DbIndex
+}
+
+# sets to union, intersect or diff
+RedisSetCombineReq = {
+  keys: [str]
+  db:   DbIndex
+}
+
+# ── sorted sets ───────────────────────────────────────────────────────────────
+# input of redis_zadd
+RedisZAddReq = {
+  key:     str
+  members: [ZMember] @min_items(1)
+  db:      DbIndex
+}
+
+# input of redis_zrem
+RedisZRemReq = {
+  key:     str
+  members: [str] @min_items(1)
+  db:      DbIndex
+}
+
+# addresses one sorted-set member
+RedisZMemberReq = {
+  key:    str
+  member: str
+  db:     DbIndex
+}
+
+# input of redis_zrange
+RedisZRangeReq = {
+  key:   str
+  start: i64 # 0-based; <0 from end
+  stop:  i64 # inclusive; -1=last
+  db:    DbIndex
+}
+
+# ── database-level ────────────────────────────────────────────────────────────
+# addresses one database
+RedisDbReq = {
+  db: DbIndex
+}
+
+# ── stream ────────────────────────────────────────────────────────────────────
+# input of stream_add
+StreamAddReq = {
+  key:       str
+  fields:    {str: str}
+  entry_id?: str        # ?=auto ("*")
+  db:        DbIndex
+}
+
+# input of stream_range
+StreamRangeReq = {
+  key:   str
+  start: str # ""="-"
+  end:   str # ""="+"
+  count: u32 # 0=∞
+  db:    DbIndex
+}
+
+# input of stream_trim
+StreamTrimReq = {
+  key:    str
+  maxlen: u64
+  db:     DbIndex
+}
+
+# input of stream_delete
+StreamDeleteReq = {
+  key: str
+  ids: [str] @min_items(1)
+  db:  DbIndex
+}

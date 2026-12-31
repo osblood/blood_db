@@ -1,0 +1,36 @@
+namespace graph_store
+
+@derive(Copy)
+pub enum Compare { Eq, Ne, Gt, Gte, Lt, Lte }
+
+pub fn compare_of(word: str) -> Option<Compare> {
+    match word.upper() { "EQ" => .Some(.Eq), "NE" => .Some(.Ne), "GT" => .Some(.Gt), "GTE" => .Some(.Gte), "LT" => .Some(.Lt), "LTE" => .Some(.Lte), _ => .None }
+}
+
+/// What a property has to be: this text, or a whole number that compares like this. A property that is no number fits no number.
+pub enum Filter {
+    Same { key: str, value: str },
+    Number { key: str, how: Compare, to: i64 },
+    Between { key: str, low: i64, high: i64 },
+}
+
+pub fn Filter.key(f: Filter) -> str { match f { .Same { key, .. } | .Number { key, .. } | .Between { key, .. } => key.clone() } }
+
+/// A whole number of 32 bits: so hero_db has them.
+pub fn number_of(s: str) -> Option<i64> {
+    let Some(n) = numbers.int_of(std.bytes.of_str(s).view_of()) else { return .None }
+    if n < -2_147_483_648 || n > 2_147_483_647 { .None } else { .Some(n) }
+}
+
+pub fn Filter.fits(f: Filter, held: Option<Vec<u8>>) -> bool {
+    let Some(v) = held else { return false }
+    let s = text(v)
+    match f {
+        .Same { value, .. } => s == value,
+        .Number { how, to, .. } => {
+            let Some(n) = number_of(s.trim()) else { return false }
+            match how { .Eq => n == to, .Ne => n != to, .Gt => n > to, .Gte => n >= to, .Lt => n < to, .Lte => n <= to }
+        },
+        .Between { low, high, .. } => if number_of(s.trim()) is .Some(n) { n >= low && n <= high } else { false },
+    }
+}

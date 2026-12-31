@@ -1,0 +1,24 @@
+# hero_db.system — RPCs (/api/system/rpc on rpc.sock)
+
+service HeroDbSystemService {
+  version:     "0.6.0"
+  description: "hero_db SYSTEM domain — server administration and performance benchmarks"
+
+  # ── perf ────────────────────────────────────────────────────────────────────
+  perf_batch(commands: [str])                  -> BatchResult        # against db 0; needs db admin if a command is one whose own method needs it (FLUSHDB, GRAPH.CLEAR, VECTOR.DROP, ...)
+  perf_batch_db(req: PerfBatchDbReq)           -> BatchResult      # run a list of Redis commands on one database and time them; needs db admin if a command is one whose own method needs it (FLUSHDB, GRAPH.CLEAR, VECTOR.DROP, ...)
+  perf_batch_latency(req: PerfBatchDbReq)      -> BatchLatencyResult # per-cmd us; needs db admin if a command is one whose own method needs it (FLUSHDB, GRAPH.CLEAR, VECTOR.DROP, ...)
+  perf_batch_native(req: PerfBatchNativeReq) -> BatchNativeResult  # mset/mget benchmark
+
+  # ── server administration ───────────────────────────────────────────────────
+  server_compact(req: ServerDbReq)           -> str                # summary msg
+  server_shutdown()                            -> OkResult           # graceful shutdown; needs db admin
+  server_memory(req: ServerMemoryReq)        -> str                # JSON; shape varies
+  server_health()                              -> ServerHealth     # liveness: status, version, uptime, open databases, memory; read-only
+  server_ping(req: ServerPingReq)            -> str                # ping the server; echoes the message or PONG
+  server_dbsize(req: ServerDbReq)            -> i64                # number of keys in a database
+  server_flushdb(req: ServerDbReq)           -> OkResult           # empties db; needs db admin
+  server_info(req: ServerInfoReq)            -> str                # Redis INFO text
+  server_config_get(pattern: str)              -> str                # JSON; shape varies
+  server_config_set(req: ServerConfigSetReq) -> OkResult           # change one configuration parameter at runtime; needs db admin
+}

@@ -1,0 +1,64 @@
+namespace commands
+
+priv fn op_of(name: str) -> datatypes.SetOp { if name.starts_with("SUNION") { .Union } else if name.starts_with("SDIFF") { .Diff } else { .Inter } }
+
+priv fn sets(mut d: datatypes.Db, name: str, args: Vec<Vec<u8>>) -> Option<reply.Reply> needs { std.sys.Fs } fails { space.Broken, datatypes.Refused } {
+    let n = args.len()
+    let least: u64 = match name {
+        "SMOVE" => 3,
+        "SADD" | "SREM" | "SISMEMBER" | "SMISMEMBER" | "SSCAN" | "SINTERSTORE" | "SUNIONSTORE" | "SDIFFSTORE" | "SINTERCARD" => 2,
+        "SMEMBERS" | "SCARD" | "SPOP" | "SRANDMEMBER" | "SUNION" | "SINTER" | "SDIFF" => 1,
+        _ => return .None,
+    }
+    if n < least { fail wrong(name) }
+    let key = args[0].view_of()
+    let r = match name {
+        "SADD" => reply.int(d.sadd(key, rest(args, 1))?),
+        "SREM" => reply.int(d.srem(key, rest(args, 1))?),
+        "SMEMBERS" => reply.list(d.smembers(key)?),
+        "SISMEMBER" => reply.flag(d.shas(key, args[1].view_of())?),
+        "SMISMEMBER" => {
+            let items: Vec<reply.Reply> = []
+            for m in rest(args, 1) { items.push(reply.flag(d.shas(key, m.view_of())?)) }
+            reply.Reply.Array { items }
+        },
+        "SCARD" => reply.int(d.scard(key)?),
+        "SPOP" => {
+            if n > 2 { fail bad(SYNTAX) }
+            let count = pop_count(args)?
+            picked(d.spop(key, count ?? 1)?, count is .Some(_))
+        },
+        "SRANDMEMBER" => {
+            if n > 2 { fail wrong(name) }
+            let count = draw_count(args)?
+            picked(d.random(key, .Set, count ?? 1)?, count is .Some(_))
+        },
+        "SMOVE" => {
+            if n != 3 { fail wrong(name) }
+            reply.flag(d.smove(key, args[1].view_of(), args[2].view_of())?)
+        },
+        "SUNION" | "SINTER" | "SDIFF" => reply.list(d.combine(op_of(name), args, 0)?),
+        "SUNIONSTORE" | "SINTERSTORE" | "SDIFFSTORE" => reply.int(d.combine_into(op_of(name), key, rest(args, 1))?),
+        "SINTERCARD" => {
+            let keys = numbers.natural_of(word(args, 0)) ?? 0
+            if keys == 0 { fail bad("ERR numkeys should be greater than 0") }
+            if keys > n - 1 { fail bad("ERR Number of keys can't be greater than number of args") }
+            let limit: u64 = 0
+            if n > keys + 1 {
+                if n != keys + 3 || upper(args, keys + 1) != "LIMIT" { fail bad(SYNTAX) }
+                let most = numbers.int_of(args[keys + 2].view_of()) ?? -1
+                if most < 0 { fail bad("ERR LIMIT can't be negative") }
+                limit = most.to_u64()
+            }
+            reply.int(d.combine(.Inter, args.slice(1, keys + 1), limit)?.len())
+        },
+        _ => {
+            let cursor = cursor_of(args, 1)?
+            let w = scan_wish(args, 2, false)?
+            let all: Vec<Vec<u8>> = []
+            for m in d.smembers(key)? { if (match w.pattern { .Some(g) => datatypes.glob_match(g.view_of(), m.view_of()), .None => true }) { all.push(m.clone()) } }
+            page(all, cursor, w.count, 1)
+        },
+    }
+    .Some(r)
+}

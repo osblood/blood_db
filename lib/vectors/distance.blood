@@ -1,0 +1,112 @@
+/// How far two vectors are apart.
+///
+/// The order in which the parts are added is that of hannoy, the library behind hero_db in Rust.
+/// Float sums depend on the order, and callers see the distance as text.
+namespace vectors
+
+@derive(Copy, Eq)
+pub enum Metric { Cosine, Euclidean, Manhattan }
+
+pub fn metric_of(name: str) -> Option<Metric> {
+    match name.lower() {
+        "cosine" | "cos" => .Some(Metric.Cosine),
+        "euclidean" | "l2" | "euclid" => .Some(Metric.Euclidean),
+        "manhattan" | "l1" => .Some(Metric.Manhattan),
+        _ => .None,
+    }
+}
+
+pub fn Metric.name(m: Metric) -> str {
+    match m { .Cosine => "cosine", .Euclidean => "euclidean", .Manhattan => "manhattan" }
+}
+
+/// `an` and `bn` are the lengths of the vectors, from `length`; only the cosine uses them.
+pub fn between(m: Metric, a: [f32], an: f32, b: [f32], bn: f32) -> f32 {
+    match m {
+        .Cosine => {
+            let both = an * bn
+            if both > std.f32.EPSILON {
+                let c = dot(a, b) / both
+                let c = if c > 1.0 { 1.0 } else if c < -1.0 { -1.0 } else { c }
+                (1.0 - c) / 2.0
+            } else { 0.0 }
+        },
+        .Euclidean => squares(a, b),
+        .Manhattan => {
+            let sum: f32 = 0.0
+            for i in 0..a.len() { let d = a[i] - b[i]; sum += if d < 0.0 { -d } else { d } }
+            sum
+        },
+    }
+}
+
+pub fn length(a: [f32]) -> f32 { std.f32.sqrt(dot(a, a)) }
+
+priv fn sum8(v: simd<f32, 8>) -> f32 {
+    let a = std.simd.f32x8.to_array(v)
+    ((a[4] + a[0]) + (a[6] + a[2])) + ((a[5] + a[1]) + (a[7] + a[3]))
+}
+
+priv fn sum4(v: simd<f32, 4>) -> f32 {
+    let a = std.simd.f32x4.to_array(v)
+    (a[0] + a[2]) + (a[1] + a[3])
+}
+
+priv fn dot(a: [f32], b: [f32]) -> f32 {
+    let n = a.len()
+    let i: u64 = 0
+    let sum: f32 = 0.0
+    if n >= 32 {
+        let zero = std.simd.f32x8.splat(0.0)
+        let (s1, s2, s3, s4) = (zero, zero, zero, zero)
+        while i + 32 <= n {
+            s1 = std.simd.f32x8.fma(std.simd.f32x8.load_slice(a, i), std.simd.f32x8.load_slice(b, i), s1)
+            s2 = std.simd.f32x8.fma(std.simd.f32x8.load_slice(a, i + 8), std.simd.f32x8.load_slice(b, i + 8), s2)
+            s3 = std.simd.f32x8.fma(std.simd.f32x8.load_slice(a, i + 16), std.simd.f32x8.load_slice(b, i + 16), s3)
+            s4 = std.simd.f32x8.fma(std.simd.f32x8.load_slice(a, i + 24), std.simd.f32x8.load_slice(b, i + 24), s4)
+            i += 32
+        }
+        sum = sum8(s1) + sum8(s2) + sum8(s3) + sum8(s4)
+    } else if n >= 16 {
+        sum = sum4(product4(a, b, 0)) + sum4(product4(a, b, 4)) + sum4(product4(a, b, 8)) + sum4(product4(a, b, 12))
+        i = 16
+    }
+    while i < n { sum += a[i] * b[i]; i += 1 }
+    sum
+}
+
+priv fn squares(a: [f32], b: [f32]) -> f32 {
+    let n = a.len()
+    let i: u64 = 0
+    let sum: f32 = 0.0
+    if n >= 32 {
+        let zero = std.simd.f32x8.splat(0.0)
+        let (s1, s2, s3, s4) = (zero, zero, zero, zero)
+        while i + 32 <= n {
+            let d1 = std.simd.f32x8.sub(std.simd.f32x8.load_slice(a, i), std.simd.f32x8.load_slice(b, i))
+            let d2 = std.simd.f32x8.sub(std.simd.f32x8.load_slice(a, i + 8), std.simd.f32x8.load_slice(b, i + 8))
+            let d3 = std.simd.f32x8.sub(std.simd.f32x8.load_slice(a, i + 16), std.simd.f32x8.load_slice(b, i + 16))
+            let d4 = std.simd.f32x8.sub(std.simd.f32x8.load_slice(a, i + 24), std.simd.f32x8.load_slice(b, i + 24))
+            s1 = std.simd.f32x8.fma(d1, d1, s1)
+            s2 = std.simd.f32x8.fma(d2, d2, s2)
+            s3 = std.simd.f32x8.fma(d3, d3, s3)
+            s4 = std.simd.f32x8.fma(d4, d4, s4)
+            i += 32
+        }
+        sum = sum8(s1) + sum8(s2) + sum8(s3) + sum8(s4)
+    } else if n >= 16 {
+        sum = sum4(square4(a, b, 0)) + sum4(square4(a, b, 4)) + sum4(square4(a, b, 8)) + sum4(square4(a, b, 12))
+        i = 16
+    }
+    while i < n { let d = a[i] - b[i]; sum += d * d; i += 1 }
+    sum
+}
+
+priv fn product4(a: [f32], b: [f32], at: u64) -> simd<f32, 4> {
+    std.simd.f32x4.mul(std.simd.f32x4.load_slice(a, at), std.simd.f32x4.load_slice(b, at))
+}
+
+priv fn square4(a: [f32], b: [f32], at: u64) -> simd<f32, 4> {
+    let d = std.simd.f32x4.sub(std.simd.f32x4.load_slice(a, at), std.simd.f32x4.load_slice(b, at))
+    std.simd.f32x4.mul(d, d)
+}

@@ -1,0 +1,13 @@
+# hero_db.vectordb — shared enums and ack types
+
+# how vector closeness is measured
+DistanceMetric = "cosine" | "euclidean" | "manhattan"
+
+# acknowledgement; result is always "OK"
+OkResult = {
+  result: str # "OK"
+}
+
+# The number of a database; 0 is the admin database. A type of its own, so a call has
+# to name it: a plain `u32` that is left out means 0
+DbIndex = u32

@@ -1,0 +1,18 @@
+namespace datatypes
+
+/// Why an operation was refused, as the line that the caller gets: a word to test for, `WRONGTYPE` or `ERR`, and a sentence as
+/// Redis has it. What goes wrong in the store itself is a `space.Broken`.
+pub struct Refused { pub line: str }
+
+/// The sentence with `ERR` in front.
+pub fn refused(text: str) -> Refused { Refused { line: "ERR $text" } }
+
+priv fn wrong_type() -> Refused { Refused { line: "WRONGTYPE Operation against a key holding the wrong kind of value" } }
+
+priv const NOT_INTEGER: str = "value is not an integer or out of range"
+priv const HASH_NOT_INTEGER: str = "hash value is not an integer"
+priv const NOT_FLOAT: str = "value is not a valid float"
+priv const HASH_NOT_FLOAT: str = "hash value is not a float"
+priv const NOT_FINITE: str = "increment would produce NaN or Infinity"
+priv const OVERFLOW: str = "increment or decrement would overflow"
+priv const NOT_A_NUMBER: str = "resulting score is not a number (NaN)"

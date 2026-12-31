@@ -1,0 +1,205 @@
+# Sets, Sorted Sets & Set Algebra (DB-KVS-S04):
+# Unordered Sets (SMEMBERS, SADD, SREM, SPOP, SISMEMBER), Sorted Sets (ZRANGE,
+# ZADD, ZREM, ZSCORE), and Multi-Key Set Algebra (SINTER, SUNION, SDIFF).
+
+view sets "Sets & Sorted Sets"
+
+import "widgets/frame"
+import "widgets/inspector"
+
+use hero_db.kvs
+
+state db: int = 0 route
+state key: string = "" route
+state tab: string = "set" route
+state new_member: string = ""
+state new_score_txt: string = "1.0"
+state check_mem: string = ""
+state zstart: int = 0
+state zstop: int = 99
+state find_q: string = ""
+state alg_op: string = "inter"
+state alg_keys_txt: string = ""
+state del_mem: string = ""
+state del_kind: string = ""
+
+let has_key = key.trim() != ""
+let parsed_score = json.decode(new_score_txt.trim(), number).orValue(0.0)
+
+query ktype = hero_db.kvs.redis_key_type(req={db=db, key=key})
+    when has_key
+query smems = hero_db.kvs.redis_smembers(req={db=db, key=key})
+    when has_key && ktype.?value.orValue("set") in ["set", "none"]
+query scard = hero_db.kvs.redis_scard(req={db=db, key=key})
+    when has_key && ktype.?value.orValue("none") == "set"
+query ismem = hero_db.kvs.redis_sismember(req={db=db, key=key, member=check_mem})
+    when has_key && check_mem.trim() != "" && ktype.?value.orValue("none") == "set"
+
+query zcard = hero_db.kvs.redis_zcard(req={db=db, key=key})
+    when has_key && ktype.?value.orValue("none") == "zset"
+query zmems = hero_db.kvs.redis_zrange(req={db=db, key=key, start=zstart, stop=zstop})
+    when has_key && ktype.?value.orValue("zset") in ["zset", "none"]
+query zsc = hero_db.kvs.redis_zscore(req={db=db, key=key, member=check_mem})
+    when has_key && check_mem.trim() != "" && ktype.?value.orValue("none") == "zset"
+
+let alg_keys = alg_keys_txt.split(",").map(s, s.trim()).filter(s, s != "")
+query q_inter = hero_db.kvs.redis_sinter(req={db=db, keys=alg_keys})
+    when tab == "algebra" && alg_op == "inter" && size(alg_keys) >= 2
+query q_union = hero_db.kvs.redis_sunion(req={db=db, keys=alg_keys})
+    when tab == "algebra" && alg_op == "union" && size(alg_keys) >= 2
+query q_diff = hero_db.kvs.redis_sdiff(req={db=db, keys=alg_keys})
+    when tab == "algebra" && alg_op == "diff" && size(alg_keys) >= 2
+
+let set_rows = smems.?value.?members.orValue([]).map(m, {member=m})
+let zset_list = zmems.?value.orValue([])
+let zset_rows = lists.range(size(zset_list)).map(i, {rank=zstart + i, member=(i < size(zset_list) ? zset_list.slice(i, i + 1).map(z, z.member).first().orValue("") : ""), score=(i < size(zset_list) ? zset_list.slice(i, i + 1).map(z, z.score).first().orValue(0.0) : 0.0)})
+let alg_out = alg_op == "inter" ? q_inter.?value.?members.orValue([]) : alg_op == "union" ? q_union.?value.?members.orValue([]) : q_diff.?value.?members.orValue([])
+
+action refresh_all() = local
+    do
+        reload ktype
+        reload smems
+        reload scard
+        reload zcard
+        reload zmems
+
+action do_sadd() = call hero_db.kvs.redis_sadd(req={db=db, key=key, member=new_member.trim()})
+    on ok
+        toast ok ("SADD '" + new_member.trim() + "' (" + string(result) + " added)")
+        set new_member = ""
+        refresh_all()
+    on err: toast error ("redis_sadd: " + err.message)
+
+action do_srem() = call hero_db.kvs.redis_srem(req={db=db, key=key, member=del_mem})
+    on ok
+        toast ok ("SREM removed '" + del_mem + "'")
+        set del_mem = ""
+        set del_kind = ""
+        refresh_all()
+    on err: toast error ("redis_srem: " + err.message)
+
+action do_spop() = call hero_db.kvs.redis_spop(req={db=db, key=key})
+    on ok
+        toast info ("SPOP popped random member: " + result)
+        refresh_all()
+    on err: toast error ("redis_spop: " + err.message)
+
+action do_zadd() = call hero_db.kvs.redis_zadd(req={db=db, key=key, members=[{member=new_member.trim(), score=parsed_score}]})
+    on ok
+        toast ok ("ZADD '" + new_member.trim() + "' = " + string(parsed_score))
+        set new_member = ""
+        refresh_all()
+    on err: toast error ("redis_zadd: " + err.message)
+
+action do_zrem() = call hero_db.kvs.redis_zrem(req={db=db, key=key, members=[del_mem]})
+    on ok
+        toast ok ("ZREM removed '" + del_mem + "'")
+        set del_mem = ""
+        set del_kind = ""
+        refresh_all()
+    on err: toast error ("redis_zrem: " + err.message)
+
+DbFrame active="sets" db=db crumbs=[{label="Databases", to="main"}, {label="Keys", to="keys"}, {label="Sets & Sorted Sets", to=""}]
+    on switch_db
+        set db = to_db
+        set key = ""
+    PageHead "Sets & Sorted Sets" sub=("Unordered sets, scored leaderboards (ZSET), and multi-key SINTER/SUNION/SDIFF algebra in db " + string(db))
+
+    Tabs value<=>tab
+        Tab "Unordered Set (SET)" value="set"
+            Column gap=4
+                KeyPickerBar db=db want_type="set_or_zset" key_name<=>key placeholder="Select or enter a set key…"
+                    on reload_key: refresh_all()
+                if !has_key
+                    EmptyState "Select or enter a Set key above to inspect or manage unique members." icon="grid"
+                else
+                    Grid columns=2 min=320 gap=4
+                        Card title="Add or Pop Member (SADD / SPOP)"
+                            Row gap=2 align=end wrap=true
+                                Field "Member"
+                                    TextInput value<=>new_member placeholder="Unique member string…"
+                                Button "Add Member (SADD)" tone=primary icon="plus" disabled=(new_member.trim() == "" || do_sadd.running)
+                                    on click: do_sadd()
+                                Button "Pop Random (SPOP)" disabled=(size(set_rows) == 0 || do_spop.running)
+                                    on click: do_spop()
+                        Card title="Membership Probe (SISMEMBER)"
+                            Row gap=2 align=end wrap=true
+                                Field "Check member"
+                                    TextInput value<=>check_mem placeholder="Type a value to test…"
+                                if check_mem.trim() != ""
+                                    Pill (ismem.?value.orValue(false) ? "Member PRESENT (1)" : "Not a member (0)") tone=(ismem.?value.orValue(false) ? "success" : "neutral")
+                    Card title=("Set Members · cardinality " + string(scard.?value.orValue(size(set_rows))))
+                        Table set_rows as row key=row.member search=true find<=>find_q placeholder="Filter members…" page_size=25
+                            Col "Member"
+                                Text row.member mono=true weight=bold
+                            Col "Actions" width="180px" sort=false
+                                Row gap=1 justify=end
+                                    CopyButton row.member label="Copy" size="sm"
+                                    Button "Remove" size=sm tone=danger icon="trash"
+                                        on click
+                                            set del_mem = row.member
+                                            set del_kind = "set"
+
+        Tab "Sorted Set (ZSET)" value="zset"
+            Column gap=4
+                KeyPickerBar db=db want_type="set_or_zset" key_name<=>key placeholder="Select or enter a sorted set (zset) key…"
+                    on reload_key: refresh_all()
+                if !has_key
+                    EmptyState "Select or enter a Sorted Set key above to manage scored members." icon="star"
+                else
+                    Grid columns=2 min=320 gap=4
+                        Card title="Upsert Scored Member (ZADD)"
+                            Row gap=2 align=end wrap=true
+                                Field "Member"
+                                    TextInput value<=>new_member placeholder="Member identifier…"
+                                Field "Score (float)"
+                                    TextInput value<=>new_score_txt placeholder="1.0" mono=true
+                                Button "Upsert (ZADD)" tone=primary icon="plus" disabled=(new_member.trim() == "" || do_zadd.running)
+                                    on click: do_zadd()
+                        Card title="Score Lookup (ZSCORE)"
+                            Row gap=2 align=end wrap=true
+                                Field "Lookup member"
+                                    TextInput value<=>check_mem placeholder="Member name…"
+                                if check_mem.trim() != ""
+                                    Pill (zsc.?value.?score.hasValue() ? "Score: " + string(zsc.?value.?score.orValue(0.0)) : "Not in ZSET") tone=(zsc.?value.?score.hasValue() ? "accent" : "neutral")
+                    Card title=("Sorted Set Ranking · ZCARD " + string(zcard.?value.orValue(size(zset_rows))))
+                        Table zset_rows as row key=row.member search=true find<=>find_q placeholder="Filter scored members…" page_size=25
+                            Col "Rank" width="90px"
+                                Pill ("#" + string(row.rank)) tone="neutral"
+                            Col "Member"
+                                Text row.member mono=true weight=bold
+                            Col "Score" width="140px"
+                                Pill string(row.score) tone="accent"
+                            Col "Actions" width="220px" sort=false
+                                Row gap=1 justify=end
+                                    Button "Edit Score" size=sm
+                                        on click
+                                            set new_member = row.member
+                                            set new_score_txt = string(row.score)
+                                    Button "Remove" size=sm tone=danger icon="trash"
+                                        on click
+                                            set del_mem = row.member
+                                            set del_kind = "zset"
+
+        Tab "Set Algebra (SINTER / SUNION / SDIFF)" value="algebra"
+            Card title="Multi-Key Set Algebra Calculator"
+                Column gap=3
+                    Note "Compute intersections, unions, or differences across two or more Set keys in the active database."
+                    Row gap=3 align=end wrap=true
+                        Field "Operation"
+                            Segmented ["inter", "union", "diff"] labels=["SINTER (Intersection)", "SUNION (Union)", "SDIFF (Difference)"] value<=>alg_op
+                        Field "Comma-separated Set keys (minimum 2)"
+                            TextInput value<=>alg_keys_txt placeholder="e.g. my_s1, my_s2" mono=true grow=true
+                    if size(alg_keys) < 2
+                        Note "Enter at least 2 comma-separated set keys above to compute the resulting set."
+                    else
+                        Pill (string(size(alg_out)) + " resulting members") tone="accent"
+                        TagList alg_out max=50
+
+    Confirm ("Remove member '" + del_mem + "'?") open=(del_mem != "") effect=("Removes '" + del_mem + "' from '" + key + "' in db " + string(db) + ".") object=[["Key", key], ["Member", del_mem]] verb="Remove Member" tone="danger"
+        on cancel
+            set del_mem = ""
+            set del_kind = ""
+        on confirm
+            if del_kind == "set": do_srem()
+            if del_kind == "zset": do_zrem()

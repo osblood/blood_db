@@ -1,0 +1,223 @@
+/// The server for programs that speak the protocol of Redis: one task waits for all connections, and workers answer
+/// whoever has something to say. It is started only when somebody asks for it, and reaches the service as any other does.
+namespace db.redis
+
+priv const WORKERS: u64 = 32
+/// How long a program may take to read its answers.
+priv const STALL: i64 = 30_000
+priv const CHUNK: u64 = 1_048_576
+priv const SECOND: u64 = 1_000_000_000
+
+/// Where it listens. `tcp`: address and port.
+pub struct Places { pub socket: str, pub tcp: Option<std.sys.SocketAddr>, pub most: u64 = 1024 }
+
+/// A connection with what came in and is not answered yet.
+priv struct Held { priv line: Line, priv raw: i32, priv unix: bool, priv buffer: std.bytes.Bytes, priv least: u64 }
+
+/// What a worker says when it is done with a connection.
+priv struct Done { priv held: Held, priv over: bool }
+
+// ---- the service behind us
+
+/// The calls go in a session of ours; when that is over there comes a new one.
+pub layer Backend.Service(router: rpcbin.Peer, name: str, session: std.sync.Mutex<Vec<u8>>): Backend needs { std.sys.Net } {
+    fn run(db: u32, words: Vec<Vec<u8>>) -> reply.Reply {
+        let asked = db.kvs.CommandExecReq { db, argv: [rpcbin.Bin { bytes: w.clone() } for w in words] }
+        let r = once(router, name, session.with { mut s => s.clone() }, asked) catch { e => {
+            if e.status != 3 && e.code != -32053 { return unreachable(e) }
+            let fresh = open_session(router, name) catch { f => return unreachable(f) }
+            session.with { mut s => s = fresh.clone() }
+            once(router, name, fresh, asked) catch { f => return unreachable(f) }
+        } }
+        r
+    }
+}
+
+priv fn unreachable(e: rpcbin.Fault) -> reply.Reply { reply.Reply.Failure { text: "ERR hero_db: ${e.text}" } }
+
+pub fn open_session(router: rpcbin.Peer, name: str) -> Vec<u8> needs { std.sys.Net } fails { rpcbin.Fault } {
+    let s = provide { rpcbin.Sessions.Remote(router) } { rpcbin.Sessions.session_open_local(rpcbin.LocalSession { r#service: name.clone() })? }
+    s.rpc_session.bytes.clone()
+}
+
+priv fn once(router: rpcbin.Peer, name: str, session: Vec<u8>, asked: db.kvs.CommandExecReq) -> reply.Reply needs { std.sys.Net } fails { rpcbin.Fault } {
+    let peer = rpcbin.Peer { r#service: name.clone(), path: router.path.replace("/hero_router/", "/$name/"), session: session.clone() }
+    let got = provide { db.kvs.KvsApi.Remote(peer) } { db.kvs.KvsApi.command_exec(asked)? }
+    reply.decode(got.reply.bytes.view_of()) ?? reply.Reply.Failure { text: "ERR hero_db sent a reply this server cannot read; are both from the same build?" }
+}
+
+// ---- a worker
+
+priv fn work(turns: std.sync.Channel<Held>, done: std.sync.Channel<Done>, waker: std.sys.Waker) needs { Backend, Lines, std.sys.Net, std.tasks.Tasks } {
+    while true {
+        let h = turns.recv() catch { std.sync.ChannelClosed { .. } => return () }
+        // Only lent: the task that waits closes it.
+        let fd = std.os.from_raw(h.raw)
+        let over = !(try { turn(fd, mut h)? } catch { std.sys.IoError { .. } | std.tasks.Timeout { .. } => false })
+        let _ = std.os.into_raw(move fd)
+        let _ = done.try_send(Done { held: h, over })
+        waker.wake()
+    }
+}
+
+/// Reads what is there and answers all that is whole. False: the connection is over.
+priv fn turn(fd: std.os.Fd, mut h: Held) -> bool needs { Backend, Lines, std.sys.Net, std.tasks.Tasks } fails { std.sys.IoError, std.tasks.Timeout } {
+    let out = std.bytes.Bytes.new()
+    let want = if h.least > h.buffer.len() { h.least - h.buffer.len() } else { 0 }
+    if std.sys.Net.recv_upto(fd, mut h.buffer, std.num.min(CHUNK, std.num.max(4096, want)))? == 0 { return false }
+    let at: u64 = 0
+    let good = true
+    while h.buffer.len() - at >= h.least && h.buffer.len() > at {
+        let (words, used): (Vec<Vec<u8>>, u64) = match resp.read(h.buffer.view_of()[at..h.buffer.len()]) {
+            .More { least } => { h.least = least; break },
+            .Broken => { good = false; break },
+            .Refused { line, used } => { resp.write(mut out, reply.error(line), h.line.version); at += used; h.least = 0; continue },
+            .Words { words, used } => (words, used),
+        }
+        at += used
+        h.least = 0
+        if words.is_empty() { continue }
+        let r = h.line.answer(words)
+        // After the command: HELLO 3 is answered in version 3.
+        resp.write(mut out, r, h.line.version)
+        if out.len() > 65536 { flush(fd, mut out)? }
+    }
+    h.buffer.consume(at)
+    flush(fd, mut out)?
+    good
+}
+
+priv fn flush(fd: std.os.Fd, mut out: std.bytes.Bytes) needs { std.sys.Net, std.tasks.Tasks } fails { std.sys.IoError, std.tasks.Timeout } {
+    if out.len() == 0 { return () }
+    if out.len() < 65536 { std.sys.Net.send(fd, out.view_of())? } else { with_timeout(std.time.millis(STALL)) { std.sys.Net.send(fd, out.view_of())? } }
+    out.clear()
+}
+
+// ---- the task that waits
+
+priv const UNIX: u64 = 1
+priv const TCP: u64 = 2
+
+/// A listener with the number of its connections. With as many as may be it listens no more, so the next ones wait.
+@derive(Copy)
+priv struct Door { priv token: u64, priv raw: i32, priv count: u64 = 0, priv watched: bool = false }
+
+priv fn watch(mut p: std.sys.Poller, id: u64, raw: i32) needs { std.sys.Poll } fails { std.sys.IoError } {
+    std.sys.Poll.register(mut p, raw, std.sys.Token { raw: id }, std.sys.Interest.of(.Readable))?
+}
+
+priv fn Door.adjust(mut d: Door, mut p: std.sys.Poller, most: u64) needs { std.sys.Poll } fails { std.sys.IoError } {
+    let want = d.raw >= 0 && d.count < most
+    if want == d.watched { return () }
+    if want { watch(mut p, d.token, d.raw)? } else { std.sys.Poll.deregister(mut p, d.raw)? }
+    d.watched = want
+}
+
+priv fn tend(mut p: std.sys.Poller, listeners: Vec<Door>, book: std.sync.Mutex<Book>, most: u64, turns: std.sync.Channel<Held>, done: std.sync.Channel<Done>, watcher: std.sys.SignalWatcher)
+    needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Signals } fails { std.sys.IoError }
+{
+    let doors = listeners.clone()
+    let idle: Map<u64, Held> = Map.new()
+    defer { for (_, h) in idle.entries() { std.sys.Net.close_quiet(std.os.from_raw(h.raw)) } }
+    let last = TCP
+    let events: Vec<std.sys.PollEvent> = Vec.with_capacity(512)
+    while true {
+        for i in 0..doors.len() { doors[i].adjust(mut p, most)? }
+        let _ = std.sys.Poll.wait(mut p, mut events, .Some(SECOND / 5))?
+        if std.sys.Signals.wait(watcher, .Some(0))? is .Some(_) { return () }
+        while done.try_recv() is .Ok(d) {
+            if d.over {
+                std.sys.Net.close_quiet(std.os.from_raw(d.held.raw))
+                let id = d.held.line.id
+                book.with { mut b => let _ = b.open.remove(id) }
+                let i: u64 = if d.held.unix { 0 } else { 1 }
+                doors[i].count -= 1
+            } else {
+                let token = d.held.line.id + TCP
+                watch(mut p, token, d.held.raw)?
+                let _ = idle.insert(token, d.held)
+            }
+        }
+        for e in events {
+            let token = e.token.raw
+            if token == UNIX || token == TCP {
+                let i = token - 1
+                if doors[i].count >= most { continue }
+                let listener = std.os.from_raw(doors[i].raw)
+                let got: Option<std.os.Fd> = try std.sys.Net.accept(listener)
+                let _ = std.os.into_raw(move listener)
+                match move got {
+                    .None => (),
+                    .Some(fd) => {
+                        doors[i].count += 1
+                        last += 1
+                        let id = last - TCP
+                        let raw = std.os.into_raw(move fd)
+                        let seen = Seen { id, addr: if token == UNIX { "unix" } else { "tcp" }, since: std.sys.Clock.now() / SECOND }
+                        book.with { mut b => { b.accepted += 1; b.open.insert(id, seen.clone()) } }
+                        watch(mut p, last, raw)?
+                        let _ = idle.insert(last, Held { line: Line { id }, raw, unix: token == UNIX, buffer: std.bytes.Bytes.new(), least: 0 })
+                    },
+                }
+                continue
+            }
+            if idle.remove(token) is .Some(h) {
+                std.sys.Poll.deregister(mut p, h.raw)?
+                let _ = turns.try_send(h)
+            }
+        }
+    }
+}
+
+/// Serves until SIGTERM or SIGINT.
+pub fn serve(at: Places, watcher: std.sys.SignalWatcher) needs { Backend, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(at.socket[0..at.socket.len() - "/resp.sock".len()])?
+    // A server that was killed leaves its socket. Only one that nobody answers on is removed.
+    if std.sys.Fs.exists(at.socket)? {
+        try { std.sys.Net.close_quiet(provide { std.sys.Unix.Live } { std.sys.Unix.connect(at.socket)? }) } catch { _ => std.sys.Fs.remove(at.socket)? }
+    }
+    let doors: Vec<Door> = []
+    let unix = provide { std.sys.Unix.Live } { std.sys.Unix.listen_with_mode(at.socket, 1024, 0o660)? }
+    doors.push(Door { token: UNIX, raw: std.os.into_raw(move unix) })
+    defer { for i in 0..doors.len() { std.sys.Net.close_quiet(std.os.from_raw(doors[i].raw)) }; std.sys.Fs.remove(at.socket) ?? () }
+    if at.tcp is .Some(addr) { doors.push(Door { token: TCP, raw: std.os.into_raw(std.sys.Net.listen(addr, std.sys.ListenOptions { backlog: 1024 })?) }) }
+    let p = std.sys.Poll.open()?
+    defer { std.sys.Poll.close(mut p) ?? () }
+    let waker = p.waker(std.sys.WAKE_TOKEN)?
+    defer std.sys.Waker.release(move waker)
+    let book: std.sync.Mutex<Book> = std.sync.Mutex.new(Book { open: Map.new() })
+    defer { let _ = std.sync.Mutex.into_inner(move book) }
+    let turns = std.sync.Channel.unbounded<Held>()
+    defer std.sync.Channel.release(move turns)
+    let done = std.sync.Channel.unbounded<Done>()
+    defer std.sync.Channel.release(move done)
+    std.sys.Stdio.eprintln("Redis programs are welcome on ${at.socket}${if at.tcp is .Some(a) { " and ${a.text()}" } else { "" }}")
+    with_lines(mut p, doors, book, at.most, turns, done, waker, watcher)?
+}
+
+/// A layer can only lend what came in as a param.
+priv fn with_lines(
+    mut p: std.sys.Poller, doors: Vec<Door>, book: std.sync.Mutex<Book>, most: u64, turns: std.sync.Channel<Held>, done: std.sync.Channel<Done>,
+    waker: std.sys.Waker, watcher: std.sys.SignalWatcher,
+)
+    needs { Backend, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Signals, std.tasks.Tasks } fails { std.sys.IoError }
+{
+    provide { Lines.In(book, most) } { crew(mut p, doors, book, most, turns, done, waker, watcher)? }
+}
+
+priv fn crew(
+    mut p: std.sys.Poller, doors: Vec<Door>, book: std.sync.Mutex<Book>, most: u64, turns: std.sync.Channel<Held>, done: std.sync.Channel<Done>,
+    waker: std.sys.Waker, watcher: std.sys.SignalWatcher,
+)
+    needs { Backend, Lines, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Signals, std.tasks.Tasks } fails { std.sys.IoError }
+{
+    let ended: Option<std.sys.IoError> = scope {
+        let tasks = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+        for _ in 0..WORKERS { tasks.push_linear(fork { work(turns, done, waker) }) }
+        let why: Option<std.sys.IoError> = try { tend(mut p, doors, book, most, turns, done, watcher)?; .None } catch { e => .Some(e) }
+        std.tasks.scope_token().cancel()
+        for t in move tasks { std.tasks.Task.join_ok(move t) }
+        why
+    }
+    if ended is .Some(e) { fail e }
+}

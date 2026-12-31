@@ -1,0 +1,77 @@
+# hero_db.graphdb — property-graph result and element types
+
+# one property key and value
+NodeProperty = {
+  key:   str
+  value: str
+}
+
+# id of the new node
+NodeAddResult = {
+  node_id: u64
+}
+
+# a node to create in a batch
+NodeSpec = {
+  node_type:  str
+  properties: [NodeProperty]
+}
+
+# Endpoints must already exist.
+# an edge to create in a batch
+EdgeSpec = {
+  edge_type:  str
+  from:       u64
+  to:         u64
+  properties: [NodeProperty]
+}
+
+# Includes internal fields (_type, _created; edges also _from, _to).
+# a node or edge with all its properties
+GraphObject = {
+  id:         u64
+  properties: {str: str}
+}
+
+# one SCAN page; keep calling with the returned cursor until it is "0"
+ScanResult = {
+  objects:     [GraphObject] # ascending id order
+  next_cursor: u64           # 0=done (drive loop on this, not page len)
+}
+
+# a node's properties
+NodeGetResult = {
+  node_id:    u64
+  properties: {str: str}
+}
+
+# number of edges removed along with the deleted node
+NodeDelResult = {
+  edges_deleted: i64
+}
+
+# id of the new edge
+EdgeAddResult = {
+  edge_id: u64
+}
+
+# an edge's properties
+EdgeGetResult = {
+  edge_id:    u64
+  properties: {str: str}
+}
+
+# node ids in result order
+NodeIdsResult = {
+  node_ids: [u64]
+}
+
+# edge ids in result order
+EdgeIdsResult = {
+  edge_ids: [u64]
+}
+
+# traversal output, a JSON array of steps
+TraverseResult = {
+  steps: str # JSON array
+}

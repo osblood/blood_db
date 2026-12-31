@@ -1,0 +1,155 @@
+/// A sorted set has two rows for each member: its score by the member, and the member by its score. So a range, a rank and a
+/// count by score read only what they pass.
+namespace datatypes
+
+@derive(Copy)
+pub struct ZaddFlags { pub nx: bool = false, pub xx: bool = false, pub gt: bool = false, pub lt: bool = false, pub incr: bool = false }
+
+/// `score`: what the last member that was written has now.
+pub struct Zadded { pub added: u64, pub changed: u64, pub score: Option<f64> }
+
+pub struct Scored { pub member: Vec<u8>, pub score: f64 }
+
+priv fn order_row(rows: Vec<u8>, score: f64, member: [u8]) -> Vec<u8> {
+    let r: Vec<u8> = Vec.with_capacity(rows.len() + 8 + member.len)
+    r.push_bytes(rows.view_of())
+    push_be(mut r, sortable(score))
+    r.push_bytes(member)
+    r
+}
+
+priv fn stored_score(mut d: Db, row: Vec<u8>) -> Option<f64> needs { std.sys.Fs } fails { space.Broken } {
+    if d.space.get(row.view_of())? is .Some(v) { .Some(from_sortable(be_at(v.view_of(), 0))) } else { .None }
+}
+
+pub fn Db.zadd(mut d: Db, key: [u8], entries: Vec<Scored>, flags: ZaddFlags) -> Zadded needs { std.sys.Fs } fails { space.Broken, Refused } {
+    let head = claim(mut d, key, .Zset)?
+    let by_member = under('Z', key)
+    let by_score = under('Y', key)
+    let out = Zadded { added: 0, changed: 0, score: .None }
+    for e in entries {
+        let row = joined(by_member, e.member.view_of())
+        let was = stored_score(mut d, row)?
+        if (flags.nx && was is .Some(_)) || (flags.xx && was is .None) { continue }
+        let new = if flags.incr { (was ?? 0.0) + e.score } else { e.score }
+        if std.f64.is_nan(new) { fail refused(NOT_A_NUMBER) }
+        if new == 0.0 { new = 0.0 }
+        if was is .Some(old) {
+            if (flags.gt && new <= old) || (flags.lt && new >= old) { continue }
+            out.score = .Some(new)
+            if old == new { continue }
+            out.changed += 1
+            d.space.delete(order_row(by_score, old, e.member.view_of()).view_of())?
+        } else {
+            out.score = .Some(new)
+            out.added += 1
+            out.changed += 1
+        }
+        let bits: Vec<u8> = []
+        push_be(mut bits, sortable(new))
+        d.space.put(row.view_of(), bits.view_of())?
+        d.space.put(order_row(by_score, new, e.member.view_of()).view_of(), b"")?
+    }
+    if out.added > 0 { head.n[0] += out.added; settle(mut d, key, head)? }
+    out
+}
+
+/// A name of another family has none of them.
+pub fn Db.zrem(mut d: Db, key: [u8], members: Vec<Vec<u8>>) -> u64 needs { std.sys.Fs } fails { space.Broken } {
+    let Some(head) = look(mut d, key)? else { return 0 }
+    if !(head.family is .Zset) { return 0 }
+    let by_member = under('Z', key)
+    let by_score = under('Y', key)
+    let gone: u64 = 0
+    for m in members {
+        let row = joined(by_member, m.view_of())
+        if stored_score(mut d, row)? is .Some(old) {
+            d.space.delete(row.view_of())?
+            d.space.delete(order_row(by_score, old, m.view_of()).view_of())?
+            gone += 1
+        }
+    }
+    if gone > 0 { head.n[0] -= gone; settle(mut d, key, head)? }
+    gone
+}
+
+pub fn Db.zscore(mut d: Db, key: [u8], member: [u8]) -> Option<f64> needs { std.sys.Fs } fails { space.Broken, Refused } {
+    if expect(mut d, key, .Zset)? is .None { return .None }
+    stored_score(mut d, joined(under('Z', key), member))?
+}
+
+pub fn Db.zcard(mut d: Db, key: [u8]) -> u64 needs { std.sys.Fs } fails { space.Broken, Refused } { count_of(mut d, key, .Zset)? }
+
+/// How many are before the member, or after it with `rev`.
+pub fn Db.zrank(mut d: Db, key: [u8], member: [u8], rev: bool) -> Option<u64> needs { std.sys.Fs } fails { space.Broken, Refused } {
+    let Some(head) = expect(mut d, key, .Zset)? else { return .None }
+    let Some(score) = stored_score(mut d, joined(under('Z', key), member))? else { return .None }
+    let rows = under('Y', key)
+    let n: u64 = 0
+    d.space.range(rows.view_of(), order_row(rows, score, member).view_of()) { _, _ => n += 1; true }?
+    .Some(if rev { head.n[0] - 1 - n } else { n })
+}
+
+priv fn scored(k: [u8], at: u64) -> Scored { Scored { score: from_sortable(be_at(k, at)), member: k[at + 8..].to_vec() } }
+
+/// The members from place `start` to `stop`, both in it, by score and then by name; with `rev` from the other end.
+pub fn Db.zrange(mut d: Db, key: [u8], start: i64, stop: i64, rev: bool) -> Vec<Scored> needs { std.sys.Fs } fails { space.Broken, Refused } {
+    let Some(head) = expect(mut d, key, .Zset)? else { return [] }
+    let n = head.n[0]
+    let (from, to) = span(n, start, stop)
+    let (first, last) = if rev { (n - to, n - from) } else { (from, to) }
+    let found: Vec<Scored> = []
+    if from == to { return found }
+    let rows = under('Y', key)
+    let i: u64 = 0
+    d.space.prefix(rows.view_of()) { k, _ =>
+        if i >= first { found.push(scored(k, rows.len())) }
+        i += 1
+        i < last
+    }?
+    if rev { found.reverse() }
+    found
+}
+
+/// One end of a range of scores.
+@derive(Copy)
+pub struct Bound { pub score: f64, pub outside: bool }
+
+/// `1.5`, or `(1.5` for "but not that one".
+pub fn bound_of(s: str) -> Option<Bound> {
+    let outside = s.starts_with("(")
+    let Some(score) = numbers.score_of(if outside { s[1..].clone() } else { s.clone() }) else { return .None }
+    .Some(Bound { score, outside })
+}
+
+priv fn score_ends(rows: Vec<u8>, min: Bound, max: Bound) -> (Vec<u8>, Vec<u8>) {
+    let from = rows.clone()
+    push_be(mut from, sortable(min.score) + (if min.outside { 1 } else { 0 }))
+    let to = rows.clone()
+    push_be(mut to, sortable(max.score) + (if max.outside { 0 } else { 1 }))
+    (from, to)
+}
+
+pub fn Db.zcount(mut d: Db, key: [u8], min: Bound, max: Bound) -> u64 needs { std.sys.Fs } fails { space.Broken, Refused } {
+    if expect(mut d, key, .Zset)? is .None { return 0 }
+    let (from, to) = score_ends(under('Y', key), min, max)
+    let n: u64 = 0
+    if std.bytes.cmp(from.view_of(), to.view_of()) is .Less { d.space.range(from.view_of(), to.view_of()) { _, _ => n += 1; true }? }
+    n
+}
+
+/// The members with a score in the range, without the first `skip`, and at most `count`; below zero: all.
+pub fn Db.zrange_by_score(mut d: Db, key: [u8], min: Bound, max: Bound, skip: u64, count: i64) -> Vec<Scored> needs { std.sys.Fs } fails { space.Broken, Refused } {
+    let found: Vec<Scored> = []
+    if expect(mut d, key, .Zset)? is .None || count == 0 { return found }
+    let rows = under('Y', key)
+    let (from, to) = score_ends(rows, min, max)
+    if !(std.bytes.cmp(from.view_of(), to.view_of()) is .Less) { return found }
+    let i: u64 = 0
+    d.space.range(from.view_of(), to.view_of()) { k, _ =>
+        if i >= skip { found.push(scored(k, rows.len())) }
+        i += 1
+        count < 0 || found.len() < count.to_u64()
+    }?
+    found
+}

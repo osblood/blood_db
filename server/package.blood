@@ -1,0 +1,20 @@
+/// The one program of the service: its server and its command line.
+Package {
+    name: "db"
+    entry: "db.main"
+    // services/hero_db in the program: gen/carried.c is made by `make gen`.
+    ffi: Ffi { symbols: ["hero_carried_*"], common: Link { c_sources: ["gen/carried.c"], include_dirs: ["gen"] } }
+    deps: [
+        Dep { name: "rpcbin" },
+        Dep { name: "command_line" },
+        Dep { name: "space", source: .Path { path: "../lib/space" }, caps: [.Fs] },
+        Dep { name: "vectors", source: .Path { path: "../lib/vectors" }, caps: [.Fs] },
+        Dep { name: "resp", source: .Path { path: "../lib/resp" } },
+        Dep { name: "reply", source: .Path { path: "../lib/reply" } },
+        Dep { name: "database", source: .Path { path: "../lib/database" }, caps: [.Fs] },
+        Dep { name: "commands", source: .Path { path: "../lib/commands" }, caps: [.Fs] },
+        Dep { name: "datatypes", source: .Path { path: "../lib/datatypes" }, caps: [.Fs] },
+        Dep { name: "graph_store", source: .Path { path: "../lib/graph_store" }, caps: [.Fs] },
+        Dep { name: "numbers", source: .Path { path: "../lib/numbers" } },
+    ]
+}

@@ -1,0 +1,460 @@
+/// The vector indexes of one database, by name.
+///
+/// Vectors go to disk as they come; the graph for searches is made by [[Vectors.build]] and says
+/// what was there at that moment. A search and a build work beside each other and beside all else:
+/// the lock is held only to read and write rows.
+///
+/// Rows, with the number of the index after the first byte:
+///
+/// ```text
+/// I name        number, dims, metric, breadths, built or not
+/// V number id   the vector
+/// O number id   the vector that the graph has for an id, when it was changed or removed since
+/// P number id   added or changed since the build
+/// L number id   the links in the graph
+/// ```
+namespace vectors
+
+/// What the caller asked for cannot be done. The text has no code in front.
+pub struct Refused { pub text: str }
+/// Nothing was built yet, so there is nothing to look in.
+pub struct NotBuilt {}
+
+pub const NOT_BUILT: str = "has unbuilt vectors — call vector_build before searching"
+
+/// How many neighbours a walk keeps in view, in a build and in a search.
+@derive(Copy, Eq)
+pub struct Breadth { pub build: u64 = 100, pub search: u64 = 50 }
+
+pub struct Info { pub dims: u64, pub metric: Metric, pub items: u64, pub needs_build: bool, pub breadth: Breadth }
+
+priv linear struct Shelf {
+    priv name: str
+    priv number: u32
+    priv dims: u64
+    priv metric: Metric
+    priv breadth: Breadth
+    priv built: bool
+    priv items: u64
+    /// Changed since the build, and of those the ones the graph has an old vector for.
+    priv added: Set<u32>
+    priv gone: Set<u32>
+    /// Touched while a build runs.
+    priv during: Option<Set<u32>>
+    priv loaded: bool
+    priv index: std.sync.Shared<Index>
+}
+
+pub linear struct State { priv space: space.Space, priv shelves: Vec<Shelf>, priv next: u32 }
+
+pub struct Vectors { priv state: std.sync.Mutex<State>, priv builder: std.sync.Mutex<u64> }
+
+// ---- open and close
+
+pub fn Vectors.open(move rows: space.Space) -> Vectors needs { std.sys.Fs } fails { space.Broken } {
+    let shelves = read_shelves(mut rows) catch { e => { space.Space.close_quiet(move rows); fail e } }
+    let next: u32 = 1
+    for s in shelves.view_linear() { if s.number >= next { next = s.number + 1 } }
+    Vectors { state: std.sync.Mutex.new(State { space: move rows, shelves: move shelves, next }), builder: std.sync.Mutex.new(0u64) }
+}
+
+pub fn Vectors.close(move v: Vectors) needs { std.sys.Fs } fails { space.Broken } {
+    let Vectors { state, builder } = move v
+    let _ = std.sync.Mutex.into_inner(move builder)
+    let State { space: rows, shelves, .. } = std.sync.Mutex.into_inner(move state)
+    shelves.drain_with({ move s: Shelf => drop_shelf(move s) })
+    space.Space.close(move rows)?
+}
+
+pub fn Vectors.close_quiet(move v: Vectors) needs { std.sys.Fs } { Vectors.close(move v) catch { _ => () } }
+
+priv fn drop_shelf(move s: Shelf) { let Shelf { index, .. } = move s; std.sync.Shared.release(move index) }
+
+/// What is with the operating system goes to the disk when its time has come.
+pub fn Vectors.flush(v: Vectors, now: u64) needs { std.sys.Fs } fails { space.Broken } {
+    v.state.with { mut st => if st.space.is_due(now) { st.space.sync()? } }
+}
+
+pub fn Vectors.sync(v: Vectors) needs { std.sys.Fs } fails { space.Broken } { v.state.with { mut st => st.space.sync()? } }
+pub fn Vectors.compact(v: Vectors) needs { std.sys.Fs } fails { space.Broken } { v.state.with { mut st => { st.space.compact()?; st.space.tidy()? } } }
+pub fn Vectors.is_broken(v: Vectors) -> bool { v.state.with { mut st => st.space.is_broken() } }
+
+// ---- rows
+
+priv const NAME: u8 = 'I'
+priv const VECTOR: u8 = 'V'
+priv const OLD: u8 = 'O'
+priv const PENDING: u8 = 'P'
+priv const LINK: u8 = 'L'
+
+priv fn row_of(kind: u8, number: u32) -> Vec<u8> {
+    let k: Vec<u8> = [kind]
+    push_high_first(mut k, number)
+    k
+}
+
+priv fn item_row(kind: u8, number: u32, id: u32) -> Vec<u8> {
+    let k = row_of(kind, number)
+    push_high_first(mut k, id)
+    k
+}
+
+priv fn push_high_first(mut to: Vec<u8>, n: u32) {
+    to.push((n >> 24).to_u8())
+    to.push(((n >> 16) & 0xff).to_u8())
+    to.push(((n >> 8) & 0xff).to_u8())
+    to.push((n & 0xff).to_u8())
+}
+
+priv fn id_of(key: [u8]) -> u32 { (key[5].to_u32() << 24) | (key[6].to_u32() << 16) | (key[7].to_u32() << 8) | key[8].to_u32() }
+
+priv fn name_row(name: str) -> Vec<u8> {
+    let k: Vec<u8> = [NAME]
+    for b in std.bytes.of_str(name).view_of() { k.push(b) }
+    k
+}
+
+priv fn bytes_of(v: [f32]) -> Vec<u8> {
+    let b: Vec<u8> = std.Vec.with_capacity(v.len() * 4)
+    for f in v { push_u32(mut b, std.f32.to_bits(f)) }
+    b
+}
+
+priv fn floats_of(b: [u8]) -> Vec<f32> {
+    [std.f32.from_bits(u32_at(b, i * 4)) for i in 0..b.len() / 4]
+}
+
+priv fn put_shelf(mut rows: space.Space, s: Shelf) fails { space.Broken } {
+    let v: Vec<u8> = []
+    push_u32(mut v, s.number)
+    push_u32(mut v, s.dims.to_u32())
+    push_u32(mut v, match s.metric { .Cosine => 0, .Euclidean => 1, .Manhattan => 2 })
+    push_u32(mut v, s.breadth.build.to_u32())
+    push_u32(mut v, s.breadth.search.to_u32())
+    push_u32(mut v, if s.built { 1 } else { 0 })
+    rows.put(name_row(s.name).view_of(), v.view_of())?
+}
+
+priv fn read_shelves(mut rows: space.Space) -> Vec<Shelf> needs { std.sys.Fs } fails { space.Broken } {
+    let found: Vec<(str, Vec<u8>)> = []
+    rows.prefix([NAME]) { k, v => found.push(((std.bytes.to_str(k[1..]) ?? "").clone(), v.to_vec())); true }?
+    let heads: Vec<(u64, Set<u32>, Set<u32>)> = []
+    for (_, v) in found {
+        let number = u32_at(v.view_of(), 0)
+        let items: u64 = 0
+        rows.prefix(row_of(VECTOR, number).view_of()) { _, _ => items += 1; true }?
+        heads.push((items, ids_of(rows, PENDING, number)?, ids_of(rows, OLD, number)?))
+    }
+    let all: Vec<Shelf> = std.Vec.new_linear()
+    for i in 0..found.len() {
+        let (name, v) = found[i]
+        let (items, added, gone) = heads[i]
+        let metric = match u32_at(v.view_of(), 8) { 0 => Metric.Cosine, 1 => Metric.Euclidean, _ => Metric.Manhattan }
+        let dims = u32_at(v.view_of(), 4).to_u64()
+        all.push_linear(Shelf {
+            name: name.clone(), number: u32_at(v.view_of(), 0), dims, metric,
+            breadth: Breadth { build: u32_at(v.view_of(), 12).to_u64(), search: u32_at(v.view_of(), 16).to_u64() },
+            built: u32_at(v.view_of(), 20) == 1, items, added: added.clone(), gone: gone.clone(), during: .None, loaded: false,
+            index: std.sync.Shared.new(Index.empty(metric, dims)),
+        })
+    }
+    all
+}
+
+priv fn ids_of(rows: space.Space, kind: u8, number: u32) -> Set<u32> needs { std.sys.Fs } fails { space.Broken } {
+    let all: Set<u32> = []
+    rows.prefix(row_of(kind, number).view_of()) { k, _ => all.insert(id_of(k)); true }?
+    all
+}
+
+/// The graph as it was built, read from its rows.
+priv fn read_index(mut rows: space.Space, s: Shelf) -> Index needs { std.sys.Fs } fails { space.Broken } {
+    let links: Vec<Vec<u8>> = []
+    let ids: Vec<u32> = []
+    rows.prefix(row_of(LINK, s.number).view_of()) { k, v => ids.push(id_of(k)); links.push(v.to_vec()); true }?
+    let items: Vec<Item> = []
+    for id in ids {
+        let kind = if s.gone.contains(id) { OLD } else { VECTOR }
+        items.push(Item { id, vector: floats_of((rows.get(item_row(kind, s.number, id).view_of())? ?? []).view_of()) })
+    }
+    index_of_rows(s.metric, s.dims, items, links)
+}
+
+// ---- the indexes
+
+priv fn State.find(st: State, name: str) -> Option<u64> { st.shelves.find_index({ s => s.name == name }) }
+
+priv fn State.at(st: State, name: str) -> u64 fails { Refused } {
+    let Some(i) = st.find(name) else { fail Refused { text: "index '$name' not found" } }
+    i
+}
+
+pub fn Vectors.create(v: Vectors, name: str, dims: u64, metric: Metric, breadth: Breadth, now: u64) needs { std.sys.Fs } fails { space.Broken, Refused } {
+    v.state.with { mut st =>
+        if st.find(name) is .Some(_) { fail Refused { text: "index '$name' already exists" } }
+        if dims == 0 { fail Refused { text: "invalid config: dimensions must be > 0" } }
+        if dims > 1_000_000 { fail Refused { text: "invalid config: dimensions must be at most 1000000" } }
+        let s = Shelf {
+            name: name.clone(), number: st.next, dims, metric, breadth, built: false, items: 0, added: [], gone: [], during: .None, loaded: true,
+            index: std.sync.Shared.new(Index.empty(metric, dims)),
+        }
+        let written: Result<(), space.Broken> = try put_shelf(mut st.space, s)
+        st.next += 1
+        st.shelves.push_linear(move s)
+        written?
+        st.space.commit(now)?
+    }
+}
+
+/// False: there is no such index.
+pub fn Vectors.remove_index(v: Vectors, name: str, now: u64) -> bool needs { std.sys.Fs } fails { space.Broken, Refused } {
+    v.state.with { mut st =>
+        let Some(i) = st.find(name) else { return false }
+        let number = st.shelves.view_linear()[i].number
+        for kind in [VECTOR, OLD, PENDING, LINK] { let _ = st.space.delete_prefix(row_of(kind, number).view_of())? }
+        st.space.delete(name_row(name).view_of())?
+        st.space.commit(now)?
+        drop_shelf(st.shelves.swap_remove(i) catch { _ => return false })
+        true
+    }
+}
+
+/// The names in their order.
+pub fn Vectors.names(v: Vectors) -> Vec<str> {
+    v.state.with { mut st =>
+        let all: Vec<str> = [s.name.clone() for s in st.shelves.view_linear()]
+        all.sort()
+        all
+    }
+}
+
+pub fn Vectors.info(v: Vectors, name: str) -> Info fails { Refused } {
+    v.state.with { mut st =>
+        let i = st.at(name)?
+        let s = st.shelves.view_linear()[i]
+        Info { dims: s.dims, metric: s.metric, items: s.items, needs_build: s.added.len() + s.gone.len() > 0, breadth: s.breadth }
+    }
+}
+
+// ---- vectors in and out
+
+priv fn State.old_to_graph(mut st: State, i: u64, id: u32) needs { std.sys.Fs } fails { space.Broken } {
+    let number = st.shelves[i].number
+    if st.shelves[i].during is .Some(_) { st.shelves[i].during = .Some(with_id(move st.shelves[i].during.take(), id)) }
+    if st.shelves[i].gone.contains(id) || !(st.space.has(item_row(LINK, number, id).view_of())?) { return () }
+    if st.space.get(item_row(VECTOR, number, id).view_of())? is .Some(b) {
+        st.space.put(item_row(OLD, number, id).view_of(), b.view_of())?
+        let _ = st.shelves[i].gone.insert(id)
+    }
+}
+
+priv fn with_id(move all: Option<Set<u32>>, id: u32) -> Set<u32> {
+    let s = move all ?? []
+    s.insert(id)
+    s
+}
+
+/// Adds the vectors, or puts them in the place of what an id had. All of them or none.
+pub fn Vectors.add(v: Vectors, name: str, items: Vec<Item>, now: u64) needs { std.sys.Fs } fails { space.Broken, Refused } {
+    v.state.with { mut st =>
+        let i = st.at(name)?
+        let (number, dims) = (st.shelves[i].number, st.shelves[i].dims)
+        for t in items { if t.vector.len() != dims { fail Refused { text: "dimension mismatch: expected $dims, got ${t.vector.len()}" } } }
+        for t in items {
+            st.old_to_graph(i, t.id)?
+            let row = item_row(VECTOR, number, t.id)
+            if !(st.space.has(row.view_of())?) { st.shelves[i].items += 1 }
+            st.space.put(row.view_of(), bytes_of(t.vector.view_of()).view_of())?
+            if !st.shelves[i].added.contains(t.id) {
+                st.space.put(item_row(PENDING, number, t.id).view_of(), b"")?
+                st.shelves[i].added.insert(t.id)
+            }
+        }
+        st.space.commit(now)?
+    }
+}
+
+/// False: the index has no such vector.
+pub fn Vectors.remove(v: Vectors, name: str, id: u32, now: u64) -> bool needs { std.sys.Fs } fails { space.Broken, Refused } {
+    v.state.with { mut st =>
+        let i = st.at(name)?
+        let number = st.shelves[i].number
+        if !(st.space.has(item_row(VECTOR, number, id).view_of())?) { return false }
+        st.old_to_graph(i, id)?
+        st.space.delete(item_row(VECTOR, number, id).view_of())?
+        st.space.delete(item_row(PENDING, number, id).view_of())?
+        st.shelves[i].added.remove(id)
+        st.shelves[i].items -= 1
+        st.space.commit(now)?
+        true
+    }
+}
+
+pub fn Vectors.get(v: Vectors, name: str, id: u32) -> Option<Vec<f32>> needs { std.sys.Fs } fails { space.Broken, Refused, NotBuilt } {
+    v.state.with { mut st =>
+        let i = st.at(name)?
+        if !st.shelves[i].built { fail NotBuilt {} }
+        match st.space.get(item_row(VECTOR, st.shelves[i].number, id).view_of())? { .Some(b) => Option.Some(floats_of(b.view_of())), .None => Option.None }
+    }
+}
+
+/// Takes all vectors out; the index stays.
+pub fn Vectors.clear(v: Vectors, name: str, now: u64) needs { std.sys.Fs } fails { space.Broken, Refused } {
+    v.state.with { mut st =>
+        let i = st.at(name)?
+        // A new number: a build that still runs finds its index gone.
+        for kind in [VECTOR, OLD, PENDING, LINK] { let _ = st.space.delete_prefix(row_of(kind, st.shelves[i].number).view_of())? }
+        let Shelf { name: own, dims, metric, breadth, index, .. } = st.shelves.swap_remove(i) catch { _ => return () }
+        std.sync.Shared.release(move index)
+        let s = Shelf {
+            name: own, number: st.next, dims, metric, breadth, built: false, items: 0, added: [], gone: [], during: .None, loaded: true,
+            index: std.sync.Shared.new(Index.empty(metric, dims)),
+        }
+        st.next += 1
+        let written: Result<(), space.Broken> = try put_shelf(mut st.space, s)
+        st.shelves.push_linear(move s)
+        written?
+        st.space.commit(now)?
+    }
+}
+
+// ---- searches and builds
+
+priv linear struct Ready { priv index: std.sync.Shared<Index>, priv gone: Set<u32>, priv breadth: Breadth, priv metric: Metric }
+
+priv fn State.load(mut st: State, i: u64) needs { std.sys.Fs } fails { space.Broken } {
+    if st.shelves[i].loaded { return () }
+    let x = read_index(mut st.space, st.shelves.view_linear()[i])?
+    st.replace_index(i, move x)
+    st.shelves[i].loaded = true
+}
+
+pub fn State.replace_index(mut st: State, i: u64, move x: Index) {
+    let new = std.sync.Shared.new(move x)
+    std.mem.swap(mut st.shelves[i].index, mut new)
+    std.sync.Shared.release(move new)
+}
+
+/// The `most` nearest to `q` among the vectors of the last build.
+pub fn Vectors.search(v: Vectors, name: str, q: [f32], most: u64) -> Vec<Hit> needs { std.sys.Fs } fails { space.Broken, Refused, NotBuilt } {
+    let ready = v.state.with { mut st =>
+        let i = st.at(name)?
+        if q.len() != st.shelves[i].dims { fail Refused { text: "dimension mismatch: expected ${st.shelves[i].dims}, got ${q.len()}" } }
+        if !st.shelves[i].built { fail NotBuilt {} }
+        st.load(i)?
+        let s = st.shelves.view_linear()[i]
+        Ready { index: std.sync.Shared.share(s.index), gone: s.gone.clone(), breadth: s.breadth, metric: s.metric }
+    }
+    let Ready { index, gone, breadth, metric } = move ready
+    let hits = std.sync.Shared.with(index, { x => x.search(q, bounded(most) + gone.len(), breadth.search) })
+    std.sync.Shared.release(move index)
+    if gone.len() > 0 { hits = v.renewed(name, q, metric, hits, gone)? }
+    if hits.len() > most { hits.truncate(most) }
+    hits
+}
+
+/// Hits on a removed vector fall out, and those on a changed one get their distance of now.
+priv fn Vectors.renewed(v: Vectors, name: str, q: [f32], metric: Metric, hits: Vec<Hit>, gone: Set<u32>) -> Vec<Hit> needs { std.sys.Fs } fails { space.Broken, Refused } {
+    let qn = length(q)
+    v.state.with { mut st =>
+        let number = st.shelves[st.at(name)?].number
+        let all: Vec<Hit> = []
+        for h in hits {
+            if !gone.contains(h.id) { all.push(h); continue }
+            if st.space.get(item_row(VECTOR, number, h.id).view_of())? is .Some(b) {
+                let f = floats_of(b.view_of())
+                all.push(Hit { id: h.id, distance: between(metric, q, qn, f.view_of(), length(f.view_of())) })
+            }
+        }
+        all.sort_by({ a, b => std.f32.to_bits(a.distance).cmp(std.f32.to_bits(b.distance)) })
+        all
+    }
+}
+
+/// The `most` nearest to vector `id`, without itself.
+pub fn Vectors.search_by_id(v: Vectors, name: str, id: u32, most: u64) -> Vec<Hit> needs { std.sys.Fs } fails { space.Broken, Refused, NotBuilt } {
+    let Some(q) = v.get(name, id)? else { fail Refused { text: "item $id not found" } }
+    let hits = v.search(name, q.view_of(), bounded(most) + 1)?
+    let all: Vec<Hit> = [h for h in hits if h.id != id]
+    if all.len() > most { all.truncate(most) }
+    all
+}
+
+priv linear struct Order { priv number: u32, priv index: std.sync.Shared<Index>, priv gone: Set<u32>, priv added: Vec<Item>, priv breadth: Breadth }
+
+/// Brings the graph up to date with the vectors. One build at a time in a database.
+pub fn Vectors.build(v: Vectors, name: str, now: u64) needs { std.sys.Fs, std.tasks.Tasks } fails { space.Broken, Refused } {
+    v.builder.with { mut _count => v.build_alone(name, now)? }
+}
+
+priv fn Vectors.build_alone(v: Vectors, name: str, now: u64) needs { std.sys.Fs, std.tasks.Tasks } fails { space.Broken, Refused } {
+    let order = v.state.with { mut st =>
+        let i = st.at(name)?
+        st.load(i)?
+        let number = st.shelves[i].number
+        let added: Vec<Item> = []
+        let ids: Vec<u32> = st.shelves[i].added.items()
+        ids.sort()
+        for id in ids {
+            if st.space.get(item_row(VECTOR, number, id).view_of())? is .Some(b) { added.push(Item { id, vector: floats_of(b.view_of()) }) }
+        }
+        st.shelves[i].during = .Some([])
+        let s = st.shelves.view_linear()[i]
+        Order { number, index: std.sync.Shared.share(s.index), gone: s.gone.clone(), added, breadth: s.breadth }
+    }
+    let Order { number, index, gone, added, breadth } = move order
+    let made = std.sync.Shared.with(index, { x => remake(x, gone, added, breadth.build) })
+    std.sync.Shared.release(move index)
+    let (new, rows) = move made
+    v.state.with { mut st =>
+        // It may be dropped or cleared by now, and then there is nothing to keep.
+        let Some(i) = st.shelves.find_index({ s => s.number == number }) else { return () }
+        st.finish(i, new, rows) catch { e => { st.space.rollback(); st.shelves[i].during = .None; fail e } }
+        st.replace_index(i, move new)
+        st.space.commit(now)?
+    }
+}
+
+/// The new graph, and the rows of links that are not as they were.
+priv fn remake(x: Index, gone: Set<u32>, added: Vec<Item>, breadth: u64) -> (Index, Vec<(u32, Vec<u8>)>) needs { std.tasks.Tasks } {
+    let new = x.build(gone, added, breadth)
+    let before: Map<u32, Vec<u8>> = []
+    // Without a change in the order of the rows nearly all of them are the same.
+    for i in 0..x.len() { let _ = before.put(x.ids[i], x.links_row(i)) }
+    let rows: Vec<(u32, Vec<u8>)> = []
+    for i in 0..new.len() {
+        let row = new.links_row(i)
+        if before.lookup(new.ids[i]) is .Some(old) { if old == row { continue } }
+        rows.push((new.ids[i], row))
+    }
+    (new, rows)
+}
+
+pub fn State.finish(mut st: State, i: u64, new: Index, rows: Vec<(u32, Vec<u8>)>) needs { std.sys.Fs } fails { space.Broken } {
+    let number = st.shelves[i].number
+    let during = move st.shelves[i].during.take() ?? []
+    let place: Map<u32, u32> = []
+    if during.len() + st.shelves[i].gone.len() > 0 { for k in 0..new.len() { let _ = place.put(new.ids[k], k.to_u32()) } }
+    for id in st.shelves[i].gone.items() { if !place.contains(id) { st.space.delete(item_row(LINK, number, id).view_of())? } }
+    for (id, row) in rows { st.space.put(item_row(LINK, number, id).view_of(), row.view_of())? }
+    let _ = st.space.delete_prefix(row_of(OLD, number).view_of())?
+    let _ = st.space.delete_prefix(row_of(PENDING, number).view_of())?
+    let (added, gone): (Set<u32>, Set<u32>) = ([], [])
+    for id in during.items_view() {
+        if place.lookup(id) is .Some(k) {
+            st.space.put(item_row(OLD, number, id).view_of(), bytes_of(new.vector(k)).view_of())?
+            gone.insert(id)
+        }
+        if st.space.has(item_row(VECTOR, number, id).view_of())? {
+            st.space.put(item_row(PENDING, number, id).view_of(), b"")?
+            added.insert(id)
+        }
+    }
+    st.shelves[i].added = added
+    st.shelves[i].gone = gone
+    st.shelves[i].built = true
+    put_shelf(mut st.space, st.shelves.view_linear()[i])?
+}
+
+/// No index has more ids than this, and one can still add to it.
+priv fn bounded(most: u64) -> u64 { if most > 0xffff_ffff { 0xffff_ffff } else { most } }

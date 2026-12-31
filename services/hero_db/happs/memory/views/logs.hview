@@ -1,0 +1,107 @@
+# Live Server Logs (MEM-JOB-S02):
+# Streams and filters structured hero_memory operation logs (`logs.log_list` +
+# incremental `logs.log_list_since` every 2s with Live/Pause switch), status &
+# operation filters, collection/job search, fed oldest-first into `LogView`,
+# plus guarded `log_clear`.
+
+view logs "Live Logs"
+
+import "widgets/frame"
+
+use hero_memory.logs
+
+state ws: string = "default" route
+state status: string = "all" route
+state op: string = "all" route
+state col: string = "" route
+state q: string = "" route
+state live: bool = true route
+
+state extra_logs: [{id: int, ts: int, op: string, st: string, col: string, dur: int, msg: string}] = []
+state confirm_clear: bool = false
+
+let cur_ws = ws == "" ? "default" : ws
+
+query base_q = hero_memory.logs.log_list(req={limit=200})
+    remote
+
+let base_items = base_q.?value.?logs.orValue([]).map(l, {id=l.?id.orValue(0), ts=l.?timestamp.orValue(0), op=string(l.operation), st=string(l.status), col=l.?collection.orValue(""), dur=l.?duration_ms.orValue(0), msg=l.?message.orValue("")})
+let base_ids = base_items.map(l, l.id)
+let merged_raw = base_items + extra_logs.filter(x, not (x.id in base_ids))
+let max_id = size(merged_raw) > 0 ? math.greatest(merged_raw.map(l, l.id)) : 0
+
+action tail_since = call hero_memory.logs.log_list_since(since_id=max_id)
+    remote
+    on ok
+        if size(result.?logs.orValue([])) > 0: set extra_logs = (size(extra_logs) + size(result.?logs.orValue([]))) > 300 ? (extra_logs + result.?logs.orValue([]).map(l, {id=l.?id.orValue(0), ts=l.?timestamp.orValue(0), op=string(l.operation), st=string(l.status), col=l.?collection.orValue(""), dur=l.?duration_ms.orValue(0), msg=l.?message.orValue("")})).slice(0, 300) : (extra_logs + result.?logs.orValue([]).map(l, {id=l.?id.orValue(0), ts=l.?timestamp.orValue(0), op=string(l.operation), st=string(l.status), col=l.?collection.orValue(""), dur=l.?duration_ms.orValue(0), msg=l.?message.orValue("")}))
+    on err: set live = false
+
+action clear_all_logs = call hero_memory.logs.log_clear()
+    remote
+    on ok
+        set confirm_clear = false
+        set extra_logs = []
+        toast ok "Cleared hero_memory operation logs"
+        reload base_q
+    on err: toast error err.message
+
+# `log_list` returns newest first on most runs; ensure chronological oldest-first order for LogView.
+let chronological = size(merged_raw) >= 2 && merged_raw.first().orValue({id=0, ts=0, op="", st="", col="", dur=0, msg=""}) .id > merged_raw.last().orValue({id=0, ts=0, op="", st="", col="", dur=0, msg=""}) .id ? merged_raw.reverse() : merged_raw
+
+let word = q.trim().lowerAscii()
+let cword = col.trim().lowerAscii()
+let filtered = chronological.filter(l, (status == "all" || l.st == status) && (op == "all" || l.op == op) && (cword == "" || l.col.lowerAscii().contains(cword)) && (word == "" || l.msg.lowerAscii().contains(word) || l.col.lowerAscii().contains(word) || l.op.lowerAscii().contains(word)))
+
+let log_lines = filtered.map(l, {at=l.ts, level=(l.st == "failed" ? "error" : l.st == "in_progress" ? "debug" : "info"), source=(l.op + (l.col != "" ? ":" + l.col : "")), text=("[" + l.st + "] " + (l.msg != "" ? l.msg : l.op) + (l.dur > 0 ? " (" + string(l.dur) + " ms)" : ""))})
+
+let ops_list = ["all", "embed", "search", "rerank", "index_collection", "graph_collection", "add_docs", "delete_docs", "clear_namespace", "load_corpus", "vectors_add", "vectors_search"]
+
+every 2s
+    if live && max_id > 0 && !tail_since.running: tail_since()
+
+MemFrame active="logs" ws=cur_ws
+    on workspace_change: set ws = ws
+    PageHead "Live Server Logs" sub=("Structured operation telemetry from hero_memory · " + string(base_q.?value.?total.orValue(size(merged_raw))) + " total recorded events")
+        Switch "Live tail (2s)" value<=>live
+        Button "Refresh" icon="refresh" size=sm disabled=base_q.loading
+            on click
+                set extra_logs = []
+                reload base_q
+        Button "Jobs Queue" size=sm
+            on click: go jobs(ws=cur_ws)
+        Button "Clear Logs…" icon="trash" size=sm
+            on click: set confirm_clear = true
+
+    LoadError of=base_q method="hero_memory.logs.log_list" retry=true
+        on retry: reload base_q
+
+    Row gap=2 align=center wrap=true
+        Chip "All statuses" on=(status == "all")
+            on click: set status = "all"
+        Chip "Completed (INFO)" on=(status == "completed")
+            on click: set status = "completed"
+        Chip "Started" on=(status == "started")
+            on click: set status = "started"
+        Chip "In Progress" on=(status == "in_progress")
+            on click: set status = "in_progress"
+        Chip "Failed (ERROR)" on=(status == "failed")
+            on click: set status = "failed"
+        Select ops_list labels=(["All operations"] + ops_list.slice(1, size(ops_list)).map(o, "Op: " + o)) value<=>op width="200px"
+        TextInput value<=>col placeholder="Collection SID…" mono=true label="Filter by collection"
+        TextInput value<=>q placeholder="Filter by job key or message… (/)" find=true grow=true label="Filter log text"
+        if status != "all" || op != "all" || col != "" || q != ""
+            Button "Clear filters" size=sm
+                on click
+                    set status = "all"
+                    set op = "all"
+                    set col = ""
+                    set q = ""
+
+    if base_q.loading && size(merged_raw) == 0
+        Skeleton rows=8
+    else
+        LogView log_lines height=480 empty="No hero_memory log entries match the active filters"
+
+    Confirm open=confirm_clear title="Clear Server Operation Logs?" effect="Permanently clears the in-server operation log buffer on hero_memory." object=[["Total Entries", string(base_q.?value.?total.orValue(size(merged_raw)))]] verb="Clear Logs" tone=danger type="clear"
+        on confirm: clear_all_logs()
+        on cancel: set confirm_clear = false

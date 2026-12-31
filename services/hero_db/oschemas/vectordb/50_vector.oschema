@@ -1,0 +1,39 @@
+# hero_db.vectordb — HNSW vector result types
+
+# one vector with its id for batch insert
+VectorEntry = {
+  id:     u32
+  vector: [f64]
+}
+
+# stored vector of an id; empty means absent
+VectorData = {
+  id:     u32
+  vector: [f64] # []=absent
+}
+
+# one nearest-neighbour hit
+VectorSearchResult = {
+  id:       u32
+  distance: f64 # metric distance to the query; smaller is closer
+}
+
+# nearest-neighbour hits, closest first
+VectorSearchResponse = {
+  results: [VectorSearchResult] # nearest-first
+}
+
+# name and parameters of one vector index
+VectorIndexInfo = {
+  name:       str
+  dimensions: u32
+  metric:     str # DistanceMetric
+  size:       u64 # vectors stored
+}
+
+# indexes and details are parallel lists of equal length.
+# all vector indexes of a database
+VectorListResult = {
+  indexes: [str]
+  details: [VectorIndexInfo]
+}

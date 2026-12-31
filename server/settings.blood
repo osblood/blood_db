@@ -1,0 +1,89 @@
+/// The settings, from the secrets that hero_router keeps; without hero_router from the environment.
+namespace db.settings
+
+priv const ROUTER: str = "hero_router"
+priv const WRITES: str = "HERO_DB_DURABILITY_WINDOW_WRITES"
+priv const MILLIS: str = "HERO_DB_DURABILITY_WINDOW_MS"
+priv const STORAGE: str = "HERO_DB_STORAGE_ENGINE"
+priv const SEPARATION: str = "HERO_DB_KV_SEPARATION"
+/// How many seconds hero_router may take to come up: it starts at the same moment as we do.
+priv const WAIT: str = "HERO_DB_ROUTER_WAIT_S"
+
+/// A setting with which the service must not start.
+pub struct Wrong { pub text: str }
+
+/// What the four settings say, and what there is to remark on them.
+pub struct Read { pub options: space.Options, pub remarks: Vec<str> }
+
+pub fn load(name: str) -> space.Options needs { std.sys.Env, std.sys.Net, std.sys.Clock, std.sys.Stdio } fails { Wrong } {
+    let found: Map<str, str> = Map.new()
+    let peer = enter(name)
+    for key in [WRITES, MILLIS, STORAGE, SEPARATION] {
+        let value: Option<str> = match peer {
+            .Some(p) => { let s: Option<db.router_secrets.Secret> = try { provide { db.router_secrets.SecretsCalls.Remote(p) } { db.router_secrets.SecretsCalls.secret_get_by_key(key)? } }; match s { .Some(x) => .Some(x.value.clone()), .None => .None } },
+            .None => std.sys.Env.var(key),
+        }
+        if value is .Some(v) { found.insert(key.clone(), v) }
+    }
+    match peer {
+        .Some(p) => { let _ = provide { rpcbin.Sessions.Remote(rpcbin.router()) } { rpcbin.Sessions.session_close(rpcbin.Bin { bytes: p.session.clone() }) ?? false } },
+        .None => std.sys.Stdio.eprintln("$name: hero_router does not answer: the settings are those of the environment"),
+    }
+    let r = read(found)?
+    for line in r.remarks { std.sys.Stdio.eprintln("$name: $line") }
+    r.options
+}
+
+/// hero_router, with a session of ours. None: it did not answer in time.
+priv fn enter(name: str) -> Option<rpcbin.Peer> needs { std.sys.Env, std.sys.Net, std.sys.Clock } {
+    let router = rpcbin.router()
+    let end = std.sys.Clock.now() + (numbers.natural_of((std.sys.Env.var(WAIT) ?? "").trim()) ?? 30) * 1_000_000_000
+    while true {
+        let opened: Option<rpcbin.SessionInfo> = try { provide { rpcbin.Sessions.Remote(router) } {
+            rpcbin.Sessions.session_open_local(rpcbin.LocalSession { r#service: name.clone(), clients: [rpcbin.ClientVersion { r#service: ROUTER, commit: rpcbin.Bin { bytes: [] } }] })?
+        } }
+        if opened is .Some(s) { return .Some(rpcbin.Peer { r#service: ROUTER, path: router.path.clone(), session: s.rpc_session.bytes.clone() }) }
+        if std.sys.Clock.now() >= end { return .None }
+        std.sys.Clock.sleep(std.time.millis(500))
+    }
+    .None
+}
+
+priv fn said(found: Map<str, str>, key: str) -> str { (found.get_cloned(key) ?? "").trim().lower() }
+
+priv fn bound(found: Map<str, str>, key: str, normal: u64, mut remarks: Vec<str>) -> u64 {
+    let s = said(found, key)
+    if numbers.natural_of(s) is .Some(n) { return n }
+    if s != "" { remarks.push("$key is '$s', which is no usable number: it is $normal now") }
+    normal
+}
+
+pub fn read(found: Map<str, str>) -> Read fails { Wrong } {
+    let r = Read { options: space.Options {}, remarks: [] }
+    r.options.window = space.Window { writes: bound(found, WRITES, 100, mut r.remarks), millis: bound(found, MILLIS, 100, mut r.remarks) }
+    match said(found, SEPARATION) {
+        "" | "native" => (),
+        "none" => r.options.separate = false,
+        s => r.remarks.push("$SEPARATION is '$s', which is not known: it is native now"),
+    }
+    match said(found, STORAGE) {
+        "" | "fjall" => (),
+        "redb" => fail Wrong { text: "$STORAGE is set to redb, and that engine is gone. Remove $STORAGE from the secrets and start again." },
+        s => r.remarks.push("$STORAGE is '$s', which is not known, and there is one engine only: it counts for nothing"),
+    }
+    r
+}
+
+test "settings that are not usable fall back, and redb stops the start" {
+    let m: Map<str, str> = Map.new()
+    let r = read(m)?
+    assert r.options.window.writes == 100 && r.options.window.millis == 100 && r.options.separate && r.remarks.is_empty()
+    m.insert(WRITES.clone(), " 5 ")
+    m.insert(MILLIS.clone(), "soon")
+    m.insert(SEPARATION.clone(), "None")
+    r = read(m)?
+    assert r.options.window.writes == 5 && r.options.window.millis == 100 && !r.options.separate && r.remarks.len() == 1
+    m.insert(STORAGE.clone(), "redb")
+    let no: Option<Read> = try read(m)
+    assert no is .None
+}

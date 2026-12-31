@@ -1,0 +1,110 @@
+namespace commands
+
+priv const NOT_FLOAT: str = "ERR value is not a valid float"
+
+priv fn bounds(args: Vec<Vec<u8>>) -> (datatypes.Bound, datatypes.Bound) fails { datatypes.Refused } {
+    let Some(min) = datatypes.bound_of(word(args, 1)) else { fail bad("ERR min or max is not a float") }
+    let Some(max) = datatypes.bound_of(word(args, 2)) else { fail bad("ERR min or max is not a float") }
+    (min, max)
+}
+
+priv fn scored(all: Vec<datatypes.Scored>, with: bool) -> reply.Reply {
+    let items: Vec<reply.Reply> = []
+    for e in all {
+        items.push(reply.bulk(e.member.clone()))
+        if with { items.push(reply.Reply.Double { x: e.score }) }
+    }
+    reply.Reply.Array { items }
+}
+
+priv fn maybe_double(x: Option<f64>) -> reply.Reply { match x { .Some(v) => reply.Reply.Double { x: v }, .None => reply.Reply.Null } }
+
+priv fn zsets(mut d: datatypes.Db, name: str, args: Vec<Vec<u8>>) -> Option<reply.Reply> needs { std.sys.Fs } fails { space.Broken, datatypes.Refused } {
+    if !name.starts_with("Z") { return .None }
+    let n = args.len()
+    let (least, most): (u64, u64) = match name {
+        "ZADD" | "ZRANGEBYSCORE" => (3, n),
+        "ZREM" | "ZMSCORE" => (2, n),
+        "ZSCORE" | "ZRANK" | "ZREVRANK" => (2, 2),
+        "ZCARD" => (1, 1),
+        "ZCOUNT" | "ZINCRBY" => (3, 3),
+        "ZRANGE" | "ZREVRANGE" => (3, 4),
+        _ => return .None,
+    }
+    if n < least || n > most { fail wrong(name) }
+    let key = args[0].view_of()
+    let r = match name {
+        "ZADD" => zadd(mut d, args)?,
+        "ZREM" => reply.int(d.zrem(key, rest(args, 1))?),
+        "ZSCORE" => maybe_double(d.zscore(key, args[1].view_of())?),
+        "ZMSCORE" => {
+            let items: Vec<reply.Reply> = []
+            for m in rest(args, 1) { items.push(maybe_double(d.zscore(key, m.view_of())?)) }
+            reply.Reply.Array { items }
+        },
+        "ZCARD" => reply.int(d.zcard(key)?),
+        "ZCOUNT" => { let (min, max) = bounds(args)?; reply.int(d.zcount(key, min, max)?) },
+        "ZINCRBY" => {
+            let Some(by) = numbers.score_of(word(args, 1)) else { fail bad(NOT_FLOAT) }
+            maybe_double(d.zadd(key, [datatypes.Scored { member: args[2].clone(), score: by }], datatypes.ZaddFlags { incr: true })?.score)
+        },
+        "ZRANK" | "ZREVRANK" => match d.zrank(key, args[1].view_of(), name == "ZREVRANK")? { .Some(i) => reply.int(i), .None => reply.Reply.Null },
+        "ZRANGE" | "ZREVRANGE" => {
+            let (start, stop) = (int(args, 1)?, int(args, 2)?)
+            if n > 3 && upper(args, 3) != "WITHSCORES" { fail bad(SYNTAX) }
+            scored(d.zrange(key, start, stop, name == "ZREVRANGE")?, n > 3)
+        },
+        _ => {
+            let (min, max) = bounds(args)?
+            let with = false
+            let (skip, count): (i64, i64) = (0, -1)
+            let i: u64 = 3
+            while i < n {
+                match upper(args, i) {
+                    "WITHSCORES" => { with = true; i += 1 },
+                    "LIMIT" => {
+                        if i + 2 >= n { fail bad(SYNTAX) }
+                        skip = int(args, i + 1)?
+                        count = int(args, i + 2)?
+                        i += 3
+                    },
+                    _ => fail bad(SYNTAX),
+                }
+            }
+            if skip < 0 { count = 0; skip = 0 }
+            scored(d.zrange_by_score(key, min, max, skip.to_u64(), count)?, with)
+        },
+    }
+    .Some(r)
+}
+
+priv fn zadd(mut d: datatypes.Db, args: Vec<Vec<u8>>) -> reply.Reply needs { std.sys.Fs } fails { space.Broken, datatypes.Refused } {
+    let f = datatypes.ZaddFlags {}
+    let changed = false
+    let i: u64 = 1
+    while i < args.len() {
+        match upper(args, i) {
+            "NX" => f.nx = true,
+            "XX" => f.xx = true,
+            "GT" => f.gt = true,
+            "LT" => f.lt = true,
+            "CH" => changed = true,
+            "INCR" => f.incr = true,
+            _ => break,
+        }
+        i += 1
+    }
+    if f.nx && f.xx { fail bad("ERR XX and NX options at the same time are not compatible") }
+    if (f.gt && f.lt) || (f.nx && (f.gt || f.lt)) { fail bad("ERR GT, LT, and/or NX options at the same time are not compatible") }
+    let left = args.len() - i
+    if left == 0 || left % 2 != 0 { fail bad(SYNTAX) }
+    if f.incr && left != 2 { fail bad("ERR INCR option supports a single increment-element pair") }
+    let entries: Vec<datatypes.Scored> = []
+    while i < args.len() {
+        let Some(score) = numbers.score_of(word(args, i)) else { fail bad(NOT_FLOAT) }
+        entries.push(datatypes.Scored { member: args[i + 1].clone(), score })
+        i += 2
+    }
+    let out = d.zadd(args[0].view_of(), entries, f)?
+    if f.incr { maybe_double(out.score) } else { reply.int(if changed { out.changed } else { out.added }) }
+}

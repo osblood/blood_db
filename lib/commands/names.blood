@@ -1,0 +1,58 @@
+namespace commands
+
+/// The time that EXPIRE and its kind mean by `n`, in milliseconds since 1970.
+priv fn end_of(d: datatypes.Db, command: str, n: i64) -> i64 fails { datatypes.Refused } {
+    match command {
+        "EXPIRE" => d.after("expire", n, 1000)?,
+        "PEXPIRE" => d.after("pexpire", n, 1)?,
+        "EXPIREAT" => n.checked_mul(1000) catch { _ => fail datatypes.bad_time("expireat") },
+        _ => n,
+    }
+}
+
+priv fn names(mut d: datatypes.Db, name: str, args: Vec<Vec<u8>>) -> Option<reply.Reply> needs { std.sys.Fs } fails { space.Broken, datatypes.Refused } {
+    let n = args.len()
+    let r = match name {
+        "DEL" => {
+            if n < 1 { fail wrong(name) }
+            let gone: u64 = 0
+            for k in args { if d.del(k.view_of())? { gone += 1 } }
+            reply.int(gone)
+        },
+        "EXISTS" => {
+            if n < 1 { fail wrong(name) }
+            let there: u64 = 0
+            for k in args { if d.exists(k.view_of())? { there += 1 } }
+            reply.int(there)
+        },
+        "EXPIRE" | "PEXPIRE" | "EXPIREAT" | "PEXPIREAT" => {
+            if n < 2 { fail wrong(name) }
+            reply.flag(d.expire_at(args[0].view_of(), end_of(d, name, int(args, 1)?)?)?)
+        },
+        "PERSIST" => {
+            if n < 1 { fail wrong(name) }
+            reply.flag(d.persist(args[0].view_of())?)
+        },
+        "TTL" | "PTTL" | "EXPIRETIME" | "PEXPIRETIME" => {
+            if n < 1 { fail wrong(name) }
+            let at = d.ends_at(args[0].view_of())?
+            let left = if at < 0 || name.contains("EXPIRE") { at } else { at - d.time().to_i64() }
+            reply.Reply.Int { n: if at < 0 || name.starts_with("P") { left } else { left / 1000 } }
+        },
+        "KEYS" => reply.list(d.keys(if n > 0 { .Some(args[0].clone()) } else { .None })?),
+        "SCAN" => {
+            if n < 1 { fail wrong(name) }
+            let cursor = cursor_of(args, 0)?
+            let w = scan_wish(args, 1, true)?
+            let (next, found) = d.scan(cursor, w.count, w.pattern, w.family)?
+            reply.Reply.Array { items: [reply.text("$next"), reply.list(found)] }
+        },
+        "TYPE" => {
+            if n < 1 { fail wrong(name) }
+            reply.Reply.Simple { text: if d.family(args[0].view_of())? is .Some(f) { f.word() } else { "none" } }
+        },
+        "DBSIZE" => reply.int(d.size()?),
+        _ => return .None,
+    }
+    .Some(r)
+}

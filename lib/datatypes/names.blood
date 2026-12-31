@@ -1,0 +1,342 @@
+/// One database with its names. A name holds one value, of one [[Family]].
+///
+/// Every operation belongs to the transaction that [[Db.begin]] starts and [[Db.commit]] or [[Db.rollback]] ends. The time
+/// is that of `begin`: nothing in here reads a clock.
+///
+/// The rows, each with a letter in front:
+///
+///     N hash name          what the name holds: its family, how much, and a short string itself
+///     V name               a long string
+///     T time name          a string that ends at `time`
+///     H name field         L name place       S name member      Z name member, its score
+///     Y name score member  X name id          G, C, P           the groups of a stream: see streams.blood
+///
+/// A name in front of something else has its length before it, so no name can look like the rows of another. The names go by
+/// the hash of the name: that is the order of SCAN, whose cursor is a hash.
+namespace datatypes
+
+@derive(Copy, Eq)
+pub enum Family { String, Hash, List, Set, Zset, Stream }
+
+pub fn Family.word(f: Family) -> str {
+    match f { .String => "string", .Hash => "hash", .List => "list", .Set => "set", .Zset => "zset", .Stream => "stream" }
+}
+
+pub linear struct Db {
+    priv space: space.Space
+    priv now: u64
+    priv rand: u64
+    /// How many names there are, once somebody asked, and what this transaction changes about that.
+    priv names: Option<u64>
+    priv delta: i64
+    /// The row of the name that was looked at last, and what is in it.
+    priv row: std.bytes.Bytes
+    priv held: std.bytes.Bytes
+}
+
+/// What a name holds. For a string `n` is when it ends (0: never) and whether it has a row of its own. For a hash, a set and
+/// a sorted set how many there are. For a list the first place and the one after the last. For a stream see [[StreamMeta]].
+@derive(Copy)
+priv struct Head { priv family: Family, priv fresh: bool, priv n: [u64; 8] }
+
+/// A string up to this length is in the row of its name, so that one read gives it.
+priv const SHORT: u64 = 512
+/// Where a short string begins in that row.
+priv const STRING_AT: u64 = 10
+
+pub fn Db.new(move s: space.Space, seed: u64) -> Db {
+    Db { space: s, now: 0, rand: seed | 1, names: .None, delta: 0, row: std.bytes.Bytes.new(), held: std.bytes.Bytes.new() }
+}
+
+/// Gives the store back, to close it.
+pub fn Db.into_space(move d: Db) -> space.Space {
+    let Db { space, .. } = move d
+    space
+}
+
+/// The store, for what is not about names: to bring it to the disk, or to make it smaller.
+pub fn Db.with_space<R>(mut d: Db, f: (mut space.Space) -> R from { f } fails E) -> R fails E { f(mut d.space)? }
+
+/// Starts a transaction. `now` is in milliseconds since 1970.
+pub fn Db.begin(mut d: Db, now: u64) {
+    d.now = now
+    d.delta = 0
+    d.space.rollback()
+}
+
+pub fn Db.commit(mut d: Db) needs { std.sys.Fs } fails { space.Broken } {
+    let change = d.delta
+    d.delta = 0
+    d.space.commit(d.now)?
+    if d.names is .Some(n) { d.names = .Some((n.to_i64() + change).to_u64()) }
+}
+
+pub fn Db.rollback(mut d: Db) { d.delta = 0; d.space.rollback() }
+
+/// The time of this transaction.
+pub fn Db.time(d: Db) -> u64 { d.now }
+
+/// A number below `n`.
+@overflow(wrap)
+priv fn below(mut d: Db, n: u64) -> u64 {
+    // xorshift64*: for a draw from a set, never for a secret.
+    d.rand ^= d.rand >> 12
+    d.rand ^= d.rand << 25
+    d.rand ^= d.rand >> 27
+    ((d.rand * 0x2545_f491_4f6c_dd1d) >> 11) % n
+}
+
+// ---------------------------------------------------------------- rows
+
+@overflow(wrap)
+pub fn name_hash(key: [u8]) -> u64 {
+    let h = std.hash.fnv1a(key)
+    // A cursor is a hash plus one, and has to be more than any hash.
+    if h > 0xffff_ffff_ffff_fffd { 0xffff_ffff_ffff_fffd } else { h }
+}
+
+priv fn name_row(mut into: std.bytes.Bytes, key: [u8]) {
+    into.clear()
+    into.push_byte('N')
+    into.push_u64_be(name_hash(key))
+    into.push_bytes(key)
+}
+
+/// `tag` and the name with its length: what all rows of one kind of one name begin with.
+priv fn under(tag: u8, key: [u8]) -> Vec<u8> {
+    let r: Vec<u8> = Vec.with_capacity(key.len + 24)
+    r.push(tag)
+    push_part(mut r, key)
+    r
+}
+
+priv fn push_part(mut r: Vec<u8>, part: [u8]) {
+    let n = part.len.to_u32()
+    r.push((n >> 24).to_u8()); r.push(((n >> 16) & 255).to_u8()); r.push(((n >> 8) & 255).to_u8()); r.push((n & 255).to_u8())
+    r.push_bytes(part)
+}
+
+@inline
+priv fn push_be(mut r: Vec<u8>, x: u64) {
+    for i: u64 in 0..8 { r.push(((x >> (56 - i * 8)) & 255).to_u8()) }
+}
+
+@inline
+priv fn be_at(b: [u8], at: u64) -> u64 {
+    let x: u64 = 0
+    for i in at..at + 8 { x = (x << 8) | b[i].to_u64() }
+    x
+}
+
+priv fn joined(prefix: Vec<u8>, rest: [u8]) -> Vec<u8> {
+    let r: Vec<u8> = Vec.with_capacity(prefix.len() + rest.len)
+    r.push_bytes(prefix.view_of())
+    r.push_bytes(rest)
+    r
+}
+
+priv fn end_row(time: u64, key: [u8]) -> Vec<u8> {
+    let r: Vec<u8> = ['T']
+    push_be(mut r, time)
+    r.push_bytes(key)
+    r
+}
+
+priv fn family_code(f: Family) -> u8 { match f { .String => 1, .Hash => 2, .List => 3, .Set => 4, .Zset => 5, .Stream => 6 } }
+
+/// How many numbers a row of this family has.
+priv fn numbers_in(f: Family) -> u64 { match f { .String => 1, .Hash | .Set | .Zset => 1, .List => 2, .Stream => 8 } }
+
+priv fn head_of(b: [u8]) -> Head {
+    let family: Family = match b[0] { 1 => .String, 2 => .Hash, 3 => .List, 4 => .Set, 5 => .Zset, _ => .Stream }
+    let n: [u64; 8] = [0; 8]
+    for i in 0..numbers_in(family) { n[i] = std.bytes.load_u64_le(b, 1 + i * 8) }
+    if family is .String { n[1] = b[9].to_u64() }
+    Head { family, fresh: false, n }
+}
+
+/// What the name holds now. A string whose time is over is thrown away here.
+priv fn look(mut d: Db, key: [u8]) -> Option<Head> needs { std.sys.Fs } fails { space.Broken } {
+    name_row(mut d.row, key)
+    if !d.space.get_into(d.row.view_of(), mut d.held)? { return .None }
+    let head = head_of(d.held.view_of())
+    if head.family is .String && head.n[0] > 0 && d.now >= head.n[0] { erase(mut d, key, head)?; return .None }
+    .Some(head)
+}
+
+/// What the name holds, to read it as `want`. None when there is nothing.
+priv fn expect(mut d: Db, key: [u8], want: Family) -> Option<Head> needs { std.sys.Fs } fails { space.Broken, Refused } {
+    let Some(head) = look(mut d, key)? else { return .None }
+    if head.family != want { fail wrong_type() }
+    .Some(head)
+}
+
+/// The same, to write: a new one when there is nothing. [[settle]] writes it.
+priv fn claim(mut d: Db, key: [u8], want: Family) -> Head needs { std.sys.Fs } fails { space.Broken, Refused } {
+    expect(mut d, key, want)? ?? Head { family: want, fresh: true, n: [0; 8] }
+}
+
+/// Writes what the name holds. A hash, a set or a sorted set with nothing in it is no name.
+priv fn settle(mut d: Db, key: [u8], head: Head) fails { space.Broken } {
+    name_row(mut d.row, key)
+    let counted = head.family is .Hash || head.family is .Set || head.family is .Zset
+    let gone = (counted && head.n[0] == 0) || (head.family is .List && head.n[0] == head.n[1])
+    if gone {
+        if !head.fresh { d.space.delete(d.row.view_of())?; d.delta -= 1 }
+        return ()
+    }
+    let r = std.bytes.Bytes.with_capacity(72)
+    r.push_byte(family_code(head.family))
+    for i in 0..numbers_in(head.family) { r.push_u64_le(head.n[i]) }
+    d.space.put(d.row.view_of(), r.view_of())?
+    if head.fresh { d.delta += 1 }
+}
+
+/// Throws away all that the name holds.
+priv fn erase(mut d: Db, key: [u8], head: Head) needs { std.sys.Fs } fails { space.Broken } {
+    match head.family {
+        .String => {
+            if head.n[0] > 0 { d.space.delete(end_row(head.n[0], key).view_of())? }
+            if head.n[1] == 1 { d.space.delete(under('V', key).view_of())? }
+        },
+        .Hash => { let _ = d.space.delete_prefix(under('H', key).view_of())? },
+        .List => { let _ = d.space.delete_prefix(under('L', key).view_of())? },
+        .Set => { let _ = d.space.delete_prefix(under('S', key).view_of())? },
+        .Zset => for tag in std.bytes.of_str("ZY") { let _ = d.space.delete_prefix(under(tag, key).view_of())? },
+        .Stream => for tag in std.bytes.of_str("XGCP") { let _ = d.space.delete_prefix(under(tag, key).view_of())? },
+    }
+    name_row(mut d.row, key)
+    d.space.delete(d.row.view_of())?
+    d.delta -= 1
+}
+
+// ---------------------------------------------------------------- names
+
+pub fn Db.family(mut d: Db, key: [u8]) -> Option<Family> needs { std.sys.Fs } fails { space.Broken } {
+    if look(mut d, key)? is .Some(h) { .Some(h.family) } else { .None }
+}
+
+pub fn Db.exists(mut d: Db, key: [u8]) -> bool needs { std.sys.Fs } fails { space.Broken } { look(mut d, key)? is .Some(_) }
+
+/// Throws a name away. False: there was none.
+pub fn Db.del(mut d: Db, key: [u8]) -> bool needs { std.sys.Fs } fails { space.Broken } {
+    let Some(head) = look(mut d, key)? else { return false }
+    erase(mut d, key, head)?
+    true
+}
+
+/// Each name with its family, from hash `from` on, until `each` says false. Without strings whose time is over.
+priv fn each_name(d: Db, from: u64, each: ([u8], Family) -> bool) needs { std.sys.Fs } fails { space.Broken } {
+    let start: Vec<u8> = ['N']
+    push_be(mut start, from)
+    let now = d.now
+    d.space.range(start.view_of(), b"O") { k, v =>
+        let head = head_of(v)
+        if head.family is .String && head.n[0] > 0 && now >= head.n[0] { true } else { each(k[9..], head.family) }
+    }?
+}
+
+/// Each name that begins with `prefix`, with its family. It passes over all names: they are not in the order of their letters.
+pub fn Db.each(d: Db, prefix: [u8], each: ([u8], Family) -> ()) needs { std.sys.Fs } fails { space.Broken } {
+    each_name(d, 0) { k, f =>
+        if std.bytes.starts_with(k, prefix) { each(k, f) }
+        true
+    }?
+}
+
+/// The names that fit `pattern`; all of them without one.
+pub fn Db.keys(d: Db, pattern: Option<Vec<u8>>) -> Vec<Vec<u8>> needs { std.sys.Fs } fails { space.Broken } {
+    let found: Vec<Vec<u8>> = []
+    each_name(d, 0) { k, _ =>
+        if (match pattern { .Some(p) => glob_match(p.view_of(), k), .None => true }) { found.push(k.to_vec()) }
+        true
+    }?
+    found
+}
+
+/// A part of the names that fit, and the cursor of the next part; 0: that was all. A name that is there from the first call to
+/// the last is given, whatever is written in between.
+pub fn Db.scan(d: Db, cursor: u64, count: u64, pattern: Option<Vec<u8>>, family: Option<str>) -> (u64, Vec<Vec<u8>>) needs { std.sys.Fs } fails { space.Broken } {
+    let found: Vec<Vec<u8>> = []
+    let last: u64 = 0
+    let more = false
+    let most = if count == 0 { 1 } else { count }
+    each_name(d, cursor) { k, f =>
+        let fits = (match family { .Some(w) => f.word() == w, .None => true }) && (match pattern { .Some(p) => glob_match(p.view_of(), k), .None => true })
+        if !fits { true } else {
+            let h = name_hash(k)
+            // Names with the same hash stay together: the cursor cannot tell them apart.
+            if found.len() >= most && h != last { more = true; false } else { last = h; found.push(k.to_vec()); true }
+        }
+    }?
+    (if more { last + 1 } else { 0 }, found)
+}
+
+/// How many names there are. The first time they are counted; from then on it is known.
+pub fn Db.size(mut d: Db) -> u64 needs { std.sys.Fs } fails { space.Broken } {
+    // What is over, but not thrown away yet, does not count.
+    let _ = d.sweep(0)?
+    if d.names is .None {
+        let n: u64 = 0
+        d.space.prefix(b"N") { _, _ => n += 1; true }?
+        // Without what this transaction did: commit adds that.
+        d.names = .Some((n.to_i64() - d.delta).to_u64())
+    }
+    ((d.names ?? 0).to_i64() + d.delta).to_u64()
+}
+
+/// Throws away the strings whose time is over, at most `most` of them; 0: all. Says how many.
+pub fn Db.sweep(mut d: Db, most: u64) -> u64 needs { std.sys.Fs } fails { space.Broken } {
+    let over: Vec<Vec<u8>> = []
+    let end: Vec<u8> = ['T']
+    push_be(mut end, d.now + 1)
+    d.space.range(b"T", end.view_of()) { k, _ => over.push(k[9..].to_vec()); most == 0 || over.len() < most }?
+    // To look at one throws it away.
+    for k in over { let _ = look(mut d, k.view_of())? }
+    over.len()
+}
+
+// ---------------------------------------------------------------- the end of a string
+
+/// When a string ends: never, as it was, or at this time.
+@derive(Copy)
+pub enum Until { Never, AsItWas, At { ms: u64 } }
+
+/// Lets the string end at `at`, in milliseconds since 1970. A time that is over throws it away. False: it is no string.
+/// Only strings can end: a name of another family answers false, as hero_db does.
+pub fn Db.expire_at(mut d: Db, key: [u8], at: i64) -> bool needs { std.sys.Fs } fails { space.Broken } {
+    let Some(head) = look(mut d, key)? else { return false }
+    if !(head.family is .String) { return false }
+    if at <= d.now.to_i64() { erase(mut d, key, head)?; return true }
+    set_end(mut d, key, head, at.to_u64())?
+    true
+}
+
+/// Lets the string stay. False: it had no end.
+pub fn Db.persist(mut d: Db, key: [u8]) -> bool needs { std.sys.Fs } fails { space.Broken } {
+    let Some(head) = look(mut d, key)? else { return false }
+    if !(head.family is .String) || head.n[0] == 0 { return false }
+    set_end(mut d, key, head, 0)?
+    true
+}
+
+/// Only after [[look]]: it uses the row that is there from that.
+priv fn set_end(mut d: Db, key: [u8], head: Head, at: u64) fails { space.Broken } {
+    if head.n[0] > 0 { d.space.delete(end_row(head.n[0], key).view_of())? }
+    if at > 0 { d.space.put(end_row(at, key).view_of(), b"")? }
+    d.held.put_u64_le(1, at)
+    d.space.put(d.row.view_of(), d.held.view_of())?
+}
+
+/// When the string ends, in milliseconds since 1970: -1 never, -2 there is no string.
+pub fn Db.ends_at(mut d: Db, key: [u8]) -> i64 needs { std.sys.Fs } fails { space.Broken } {
+    let Some(head) = look(mut d, key)? else { return -2 }
+    if !(head.family is .String) { -2 } else if head.n[0] == 0 { -1 } else { head.n[0].to_i64() }
+}
+
+/// `count` units from now, for a command that says so. Too far away is refused.
+pub fn Db.after(d: Db, command: str, count: i64, unit_ms: i64) -> i64 fails { Refused } {
+    try { count.checked_mul(unit_ms)?.checked_add(d.now.to_i64())? } catch { _ => fail bad_time(command) }
+}
+
+pub fn bad_time(command: str) -> Refused { refused("invalid expire time in '$command' command") }

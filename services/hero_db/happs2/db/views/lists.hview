@@ -1,0 +1,169 @@
+# Lists Queue / Stack Editor (DB-KVS-S03):
+# Head/tail push & pop (LPUSH, RPUSH, LPOP, RPOP), bounded LRANGE slice paging,
+# LINDEX lookup, LSET index replacement, and LREM element removal.
+
+view lists "Lists"
+
+import "widgets/frame"
+import "widgets/inspector"
+
+use hero_db.kvs
+
+state db: int = 0 route
+state key: string = "" route
+state push_val: string = ""
+state slice_start: int = 0
+state slice_stop: int = 49
+state edit_idx: int = -1
+state edit_val: string = ""
+state rem_val: string = ""
+state rem_cnt: int = 0
+state last_popped: string = ""
+state find_q: string = ""
+
+let has_key = key.trim() != ""
+
+query ktype = hero_db.kvs.redis_key_type(req={db=db, key=key})
+    when has_key
+query llen = hero_db.kvs.redis_llen(req={db=db, key=key})
+    when has_key && ktype.?value.orValue("none") == "list"
+query lslice = hero_db.kvs.redis_lrange(req={db=db, key=key, start=slice_start, stop=slice_stop})
+    when has_key && ktype.?value.orValue("list") in ["list", "none"]
+
+let raw_vals = lslice.?value.?values.orValue([])
+let rows = lists.range(size(raw_vals)).map(i, {idx=slice_start + i, value=(i < size(raw_vals) ? raw_vals.slice(i, i + 1).first().orValue("") : "")})
+let total_len = llen.?value.orValue(size(raw_vals))
+
+action refresh_list() = local
+    do
+        reload ktype
+        reload llen
+        reload lslice
+
+action do_lpush() = call hero_db.kvs.redis_lpush(req={db=db, key=key, value=push_val})
+    on ok
+        set push_val = ""
+        refresh_list()
+        toast ok ("LPUSH → length " + string(result))
+    on err: toast error ("redis_lpush: " + err.message)
+
+action do_rpush() = call hero_db.kvs.redis_rpush(req={db=db, key=key, value=push_val})
+    on ok
+        set push_val = ""
+        refresh_list()
+        toast ok ("RPUSH → length " + string(result))
+    on err: toast error ("redis_rpush: " + err.message)
+
+action do_lpop() = call hero_db.kvs.redis_lpop(req={db=db, key=key})
+    on ok
+        set last_popped = "LPOP: " + result
+        refresh_list()
+        toast info ("LPOP popped: " + result)
+    on err: toast error ("redis_lpop: " + err.message)
+
+action do_rpop() = call hero_db.kvs.redis_rpop(req={db=db, key=key})
+    on ok
+        set last_popped = "RPOP: " + result
+        refresh_list()
+        toast info ("RPOP popped: " + result)
+    on err: toast error ("redis_rpop: " + err.message)
+
+action do_lset() = call hero_db.kvs.redis_lset(req={db=db, key=key, index=edit_idx, value=edit_val})
+    on ok
+        toast ok ("LSET updated index #" + string(edit_idx))
+        set edit_idx = -1
+        refresh_list()
+    on err: toast error ("redis_lset: " + err.message)
+
+action do_lrem() = call hero_db.kvs.redis_lrem(req={db=db, key=key, count=rem_cnt, value=rem_val})
+    confirm {title="Remove these values from the list?", effect=(rem_cnt == 0 ? "Every element equal to the value is removed from " + key + ". This cannot be undone." : "Up to " + string(rem_cnt) + " elements equal to the value are removed from " + key + ". This cannot be undone."), object=[["Value", rem_val]], verb="Remove"}
+    on ok
+        toast ok ("LREM removed " + string(result) + " matching elements")
+        set rem_val = ""
+        refresh_list()
+    on err: toast error ("redis_lrem: " + err.message)
+
+DbFrame active="lists" db=db crumbs=[{label="Databases", to="main"}, {label="Keys", to="keys"}, {label="Lists", to=""}]
+    on switch_db
+        set db = to_db
+        set key = ""
+    PageHead "Lists (Queue & Stack)" sub=("Head/tail LPUSH/RPUSH/LPOP/RPOP, LRANGE slice inspection, LSET in-place edit, and LREM in db " + string(db))
+
+    KeyPickerBar db=db want_type="list" key_name<=>key placeholder="Select or enter a list key…"
+        on reload_key: refresh_list()
+
+    if !has_key
+        EmptyState "Select or enter a List key above to inspect or push queue/stack elements." icon="rows"
+    else
+        Grid columns=2 min=320 gap=4
+            Card title="Push & Pop (Head / Tail)"
+                Column gap=3
+                    Field "Element payload"
+                        TextInput value<=>push_val placeholder="Value to push…"
+                    Row gap=2 wrap=true
+                        Button "LPUSH (Head)" tone=primary icon="plus" disabled=(push_val == "" || do_lpush.running)
+                            on click: do_lpush()
+                        Button "RPUSH (Tail)" tone=primary icon="plus" disabled=(push_val == "" || do_rpush.running)
+                            on click: do_rpush()
+                        Button "LPOP (Head)" disabled=(total_len == 0 || do_lpop.running)
+                            on click: do_lpop()
+                        Button "RPOP (Tail)" disabled=(total_len == 0 || do_rpop.running)
+                            on click: do_rpop()
+                    if last_popped != ""
+                        Alert last_popped title="Last Popped Element" tone="info"
+
+            Card title="Slice Window (LRANGE) & LREM"
+                Column gap=3
+                    Row gap=2 align=end wrap=true
+                        Field "Start index"
+                            NumberInput value<=>slice_start min=0 step=10 width="110px"
+                        Field "Stop index"
+                            NumberInput value<=>slice_stop step=10 width="110px"
+                        Button "Load Range" size=sm tone=primary
+                            on click: reload lslice
+                        if slice_start >= 50
+                            Button "← Prev 50" size=sm
+                                on click
+                                    set slice_start = slice_start - 50
+                                    set slice_stop = slice_stop - 50
+                        if total_len > slice_stop + 1
+                            Button "Next 50 →" size=sm
+                                on click
+                                    set slice_start = slice_start + 50
+                                    set slice_stop = slice_stop + 50
+                    Divider
+                    Row gap=2 align=end wrap=true
+                        Field "Remove value (LREM)"
+                            TextInput value<=>rem_val placeholder="Exact element value…"
+                        Field "Count (0=all)"
+                            NumberInput value<=>rem_cnt step=1 width="100px"
+                        Button "Remove (LREM)" tone=danger disabled=(rem_val == "" || do_lrem.running)
+                            on click: do_lrem()
+
+        Card title=("List Elements · length " + string(total_len) + " · showing [" + string(slice_start) + ".." + string(slice_stop) + "]")
+            if lslice.loading && size(rows) == 0
+                Skeleton rows=4
+            else
+                Table rows as row key=string(row.idx) search=true find<=>find_q placeholder="Filter visible elements…" page_size=25
+                    Col "Index" width="100px"
+                        Pill ("#" + string(row.idx)) tone="neutral"
+                    Col "Element Value"
+                        Text row.value mono=true
+                    Col "Actions" width="220px" sort=false
+                        Row gap=1 justify=end
+                            CopyButton row.value label="Copy" size="sm"
+                            Button "Edit (LSET)" size=sm tone=primary
+                                on click
+                                    set edit_idx = row.idx
+                                    set edit_val = row.value
+
+    Modal ("Edit Element at Index #" + string(edit_idx) + " (LSET)") open=(edit_idx >= 0) width=460
+        on close: set edit_idx = -1
+        Column gap=3
+            Field "Replacement value"
+                TextArea value<=>edit_val rows=4
+        slot actions
+            Button "Cancel"
+                on click: set edit_idx = -1
+            Button "Save (LSET)" tone=primary disabled=do_lset.running
+                on click: do_lset()

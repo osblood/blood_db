@@ -1,0 +1,62 @@
+namespace commands
+
+priv fn lists(mut d: datatypes.Db, name: str, args: Vec<Vec<u8>>) -> Option<reply.Reply> needs { std.sys.Fs } fails { space.Broken, datatypes.Refused } {
+    let n = args.len()
+    let least: u64 = match name {
+        "LINSERT" => 4,
+        "LRANGE" | "LSET" | "LTRIM" | "LREM" => 3,
+        "LPUSH" | "RPUSH" | "LINDEX" | "LPOS" | "RPOPLPUSH" => 2,
+        "LPOP" | "RPOP" | "LLEN" => 1,
+        _ => return .None,
+    }
+    if n < least { fail wrong(name) }
+    let key = args[0].view_of()
+    let r = match name {
+        "LPUSH" | "RPUSH" => reply.int(d.push(key, rest(args, 1), name == "LPUSH")?),
+        "LPOP" | "RPOP" => {
+            if n > 2 { fail wrong(name) }
+            let count = pop_count(args)?
+            match move d.pop(key, count ?? 1, name == "LPOP")? {
+                .Some(taken) => picked(taken, count is .Some(_)),
+                .None => if count is .Some(_) { reply.Reply.NullArray } else { reply.Reply.Null },
+            }
+        },
+        "LRANGE" => reply.list(d.lrange(key, int(args, 1)?, int(args, 2)?)?),
+        "LLEN" => reply.int(d.llen(key)?),
+        "LINDEX" => reply.maybe(d.lindex(key, int(args, 1)?)?),
+        "LSET" => { d.lset(key, int(args, 1)?, args[2].view_of())?; reply.ok() },
+        "LTRIM" => { d.ltrim(key, int(args, 1)?, int(args, 2)?)?; reply.ok() },
+        "LINSERT" => {
+            let side = upper(args, 1)
+            if side != "BEFORE" && side != "AFTER" { fail bad(SYNTAX) }
+            reply.Reply.Int { n: d.linsert(key, side == "BEFORE", args[2].view_of(), args[3].view_of())? }
+        },
+        "LREM" => reply.int(d.lrem(key, int(args, 1)?, args[2].view_of())?),
+        "RPOPLPUSH" => reply.maybe(d.rpoplpush(key, args[1].view_of())?),
+        _ => {
+            let rank: i64 = 1
+            let count: Option<i64> = .None
+            let i: u64 = 2
+            while i < n {
+                if i + 1 >= n { fail bad(SYNTAX) }
+                match upper(args, i) {
+                    "RANK" => {
+                        rank = int(args, i + 1)?
+                        if rank == 0 { fail bad("ERR RANK can't be zero. Use 1 to start searching from the first matching element in the head of the list or -1 to start searching from the first matching element in the tail of the list") }
+                    },
+                    "COUNT" => {
+                        let c = int(args, i + 1)?
+                        if c < 0 { fail bad("ERR COUNT can't be negative") }
+                        count = .Some(c)
+                    },
+                    _ => fail bad(SYNTAX),
+                }
+                i += 2
+            }
+            let found = d.lpos(key, args[1].view_of(), rank, (count ?? 1).to_u64())?
+            if count is .Some(_) { reply.Reply.Array { items: [reply.int(p) for p in found] } }
+            else if found.is_empty() { reply.Reply.Null } else { reply.int(found[0]) }
+        },
+    }
+    .Some(r)
+}

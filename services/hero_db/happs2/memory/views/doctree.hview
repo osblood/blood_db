@@ -1,0 +1,111 @@
+# DocTree Explorer:
+# Inspects MdBook & DocTree directories, collections, files, and compiled books
+# exposed by the `hero_memory.doctree` domain.
+
+view doctree "DocTrees"
+
+import "widgets/frame"
+
+use hero_memory.registry
+use hero_memory.doctree
+
+state ws: string = "default" route
+state search_root: string = "" route
+state dt_path: string = "" route
+state sel_col: string = "" route
+
+let cur_ws = ws == "" ? "default" : ws
+
+query reg = hero_memory.registry.collection_list(req={collection_type="docs"})
+    remote
+
+let root_candidates = reg.?value.orValue([]).map(c, c.root).filter(r, r != "")
+let eff_root = search_root != "" ? search_root : root_candidates.first().orValue("")
+
+query found = hero_memory.doctree.doctree_find(path=eff_root)
+    when eff_root != ""
+    remote
+
+let dts = found.?value.?doctrees.orValue([])
+let eff_dt = dt_path != "" ? dt_path : dts.map(d, d.path).first().orValue("")
+
+query dt_cols = hero_memory.doctree.doctree_collection_list(doctree_path=eff_dt)
+    when eff_dt != ""
+    remote
+query dt_books = hero_memory.doctree.book_list(doctree_path=eff_dt)
+    when eff_dt != ""
+    remote
+query dt_files = hero_memory.doctree.file_list(req={doctree_path=eff_dt, collection=sel_col})
+    when eff_dt != "" && sel_col != ""
+    remote
+
+MemFrame active="doctree" ws=cur_ws crumbs=[{label="Collections", to=("collections?ws=" + cur_ws)}, {label="DocTrees", to=""}]
+    on workspace_change: set ws = ws
+    PageHead "DocTree Explorer" sub="Inspect DocTree roots, collections, books, and assets indexed by hero_memory"
+        Button "All Collections" icon="files"
+            on click: go collections(ws=cur_ws)
+
+    Card padding=4
+        Column gap=2
+            Heading "Discover DocTrees under Path" size=15.0
+            Row gap=2 align=center wrap=true
+                TextInput value<=>search_root placeholder=(eff_root != "" ? eff_root : "/path/to/docs/root") grow=true mono=true label="DocTree search path"
+                Button "Scan Path" icon="search" tone=primary
+                    on click: reload found
+
+    if found.loading && !found.?value.hasValue()
+        Skeleton rows=4
+    elif found.?error.hasValue()
+        LoadError of=found method="hero_memory.doctree.doctree_find" retry=true
+            on retry: reload found
+    elif size(dts) == 0
+        Column gap=2 align=center
+            EmptyState "No standalone .doctree manifests found under this path. Collections managed directly by Hero Code are listed in the Collections inventory."
+            Button "Open Collections Inventory"
+                on click: go collections(ws=cur_ws)
+    else
+        Row gap=3 wrap=true
+            for d in dts key d.path max 20
+                Card padding=3
+                    Column gap=1
+                        El d.?name.orValue(d.path) tag="b"
+                        Text d.path mono=true size=14 tone=mut
+                        Text (string(d.?collection_count.orValue(0)) + " collections · v" + string(d.?version.orValue(1))) size=14
+                        Button (eff_dt == d.path ? "Selected" : "Inspect") size=sm icon=(eff_dt == d.path ? "check" : "") tone=neutral
+                            on click: set dt_path = d.path
+
+        if eff_dt != ""
+            Row gap=4 wrap=true
+                Card padding=4
+                    Column gap=2
+                        Heading "DocTree Collections" size=15.0
+                        for c in dt_cols.?value.?collections.orValue([]) key c.path max 50
+                            Row gap=2 align=center
+                                Button c.?name.orValue(c.path) size=sm tone=(sel_col == c.?name.orValue("") ? "primary" : "neutral")
+                                    on click: set sel_col = c.?name.orValue("")
+                                Text (string(c.?page_count.orValue(0)) + " pages · " + string(c.?file_count.orValue(0)) + " files") size=14 tone=mut
+                        empty
+                            Text "No collections in this DocTree." tone=mut size=14
+                Card padding=4
+                    Column gap=2
+                        Heading "Compiled Books" size=15.0
+                        for b in dt_books.?value.?books.orValue([]) key b.?name.orValue("") max 50
+                            Row gap=2 align=center
+                                El b.?title.orValue(b.?name.orValue("book")) tag="b"
+                                Pill (string(b.?chapter_count.orValue(0)) + " chapters")
+                        empty
+                            Text "No books declared in this DocTree." tone=mut size=14
+
+            if sel_col != ""
+                Card padding=4
+                    Column gap=2
+                        Heading ("Files in " + sel_col) size=15.0
+                        Table dt_files.?value.?files.orValue([]).map(f, {rel=f.relative_path, name=f.?name.orValue(f.relative_path), kind=string(f.kind), bytes=f.?size_bytes.orValue(0)}) as f key=f.rel search=false
+                            Col "File" by=f.name
+                                Text f.name mono=true
+                            Col "Kind" width="90px" by=f.kind
+                                Pill f.kind
+                            Col "Size" width="100px" by=f.bytes align=right
+                                Text (string(f.bytes) + " B")
+                            empty
+                                EmptyState "No files in collection"

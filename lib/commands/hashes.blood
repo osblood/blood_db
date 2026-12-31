@@ -1,0 +1,58 @@
+namespace commands
+
+priv fn pairs_of(args: Vec<Vec<u8>>, from: u64) -> Vec<datatypes.Pair> {
+    [datatypes.Pair { field: args[from + i * 2].clone(), value: args[from + i * 2 + 1].clone() } for i in 0..(args.len() - from) / 2]
+}
+
+priv fn hashes(mut d: datatypes.Db, name: str, args: Vec<Vec<u8>>) -> Option<reply.Reply> needs { std.sys.Fs } fails { space.Broken, datatypes.Refused } {
+    if !name.starts_with("H") { return .None }
+    let n = args.len()
+    let least: u64 = match name {
+        "HSET" | "HMSET" | "HINCRBY" | "HINCRBYFLOAT" | "HSETNX" => 3,
+        "HGET" | "HMGET" | "HDEL" | "HEXISTS" | "HSCAN" => 2,
+        "HGETALL" | "HLEN" | "HKEYS" | "HVALS" | "HRANDFIELD" => 1,
+        _ => return .None,
+    }
+    if n < least { fail wrong(name) }
+    let key = args[0].view_of()
+    let r = match name {
+        "HSET" | "HMSET" => {
+            if n % 2 == 0 { fail wrong(name) }
+            let new = d.hset(key, pairs_of(args, 1))?
+            if name == "HSET" { reply.int(new) } else { reply.ok() }
+        },
+        "HGET" => reply.maybe(d.hget(key, args[1].view_of())?),
+        "HMGET" => reply.Reply.Array { items: [reply.maybe(v) for v in move d.hmget(key, rest(args, 1))?] },
+        "HGETALL" => {
+            let items: Vec<reply.Reply> = []
+            for p in move d.hgetall(key)? { let datatypes.Pair { field, value } = p; items.push(reply.bulk(field)); items.push(reply.bulk(value)) }
+            reply.Reply.Map { items }
+        },
+        "HDEL" => reply.int(d.hdel(key, rest(args, 1))?),
+        "HEXISTS" => reply.flag(d.hhas(key, args[1].view_of())?),
+        "HLEN" => reply.int(d.hlen(key)?),
+        "HKEYS" => reply.list(d.hkeys(key)?),
+        "HVALS" => reply.list([p.value.clone() for p in d.hgetall(key)?]),
+        "HINCRBY" => reply.Reply.Int { n: d.hincr_by(key, args[1].view_of(), int(args, 2)?)? },
+        "HINCRBYFLOAT" => {
+            let Some(by) = numbers.float_of(args[2].view_of()) else { fail bad("ERR value is not a valid float") }
+            reply.text(d.hincr_by_float(key, args[1].view_of(), by)?)
+        },
+        "HSETNX" => reply.flag(d.hset_new(key, args[1].view_of(), args[2].view_of())?),
+        "HRANDFIELD" => {
+            if n > 2 { fail wrong(name) }
+            let count = draw_count(args)?
+            picked(d.random(key, .Hash, count ?? 1)?, count is .Some(_))
+        },
+        _ => {
+            let cursor = cursor_of(args, 1)?
+            let w = scan_wish(args, 2, false)?
+            let all: Vec<Vec<u8>> = []
+            for p in d.hgetall(key)? {
+                if (match w.pattern { .Some(g) => datatypes.glob_match(g.view_of(), p.field.view_of()), .None => true }) { all.push(p.field.clone()); all.push(p.value.clone()) }
+            }
+            page(all, cursor, w.count, 2)
+        },
+    }
+    .Some(r)
+}

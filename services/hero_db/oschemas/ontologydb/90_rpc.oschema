@@ -1,0 +1,15 @@
+# hero_db.ontologydb — RPCs (/api/ontologydb/rpc on rpc.sock)
+
+service HeroDbOntologyService {
+  version:     "0.6.0"
+  description: "hero_db ONTOLOGY domain — load, select, inspect, and define the graph schema"
+
+  ontology_load(req: OntologyLoadReq)         -> OntologyLoadResult   # store a full ontology document (concepts, edges, relationships) as the graph schema
+  ontology_load_default(req: OntologyNameReq) -> OntologyLoadResult   # built-in ontology
+  ontology_use(req: OntologyNameReq)          -> OkResult             # set active
+  ontology_get(req: OntologyGetReq)           -> OntologyDoc          # read an ontology document; empty name = the active one
+  ontology_list(req: OntologyDbReq)           -> OntologyListResult   # names of stored ontologies
+  ontology_delete(req: OntologyNameReq)       -> OkResult             # delete a stored ontology by name
+  ontology_strict(req: OntologyStrictReq)     -> OkResult             # toggle strict enforcement
+  ontology_create(req: OntologyCreateReq)     -> OntologyCreateResult # from flat type lists
+}

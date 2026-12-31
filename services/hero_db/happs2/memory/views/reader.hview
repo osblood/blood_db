@@ -1,0 +1,123 @@
+# Document Reader (MEM-COL-S02 / Citation Provenance Target):
+# Full Markdown rendering of any collection page, prev/next navigation,
+# citation highlight banner, source path & etag metadata, Download .md,
+# and side-by-side extracted Q&A pairs for that page.
+
+view reader "Document Reader"
+
+import "widgets/frame"
+
+use hero_memory.registry
+use hero_memory.qa
+
+state ws: string = "default" route
+state sid: string = "fz01" route
+state page: string = "" route
+state highlight: string = "" route
+state files_sid: string = ""
+state raw_files: [{name: string, kind: string, size_bytes: int, etag: string}] = []
+
+let cur_ws = ws == "" ? "default" : ws
+let cur_sid = sid == "" ? "fz01" : sid
+
+query col = hero_memory.registry.collection_get(sid=cur_sid)
+    remote
+query page_sts = hero_memory.registry.collection_pages_status(req={workspace=cur_ws, collection=cur_sid})
+    remote
+
+action load_files(s: string) = call hero_memory.registry.collection_files(sid=s)
+    remote
+    # The files of a collection left meanwhile are not shown under this one.
+    on ok
+        if s == cur_sid
+            set files_sid = s
+            set raw_files = result.?files.orValue([]).map(f, {name=f.?name.orValue(""), kind=string(f.kind), size_bytes=f.?size_bytes.orValue(0), etag=f.?etag.orValue("")})
+    on err: toast error err.message
+
+let st_pages = page_sts.?value.?pages.orValue([]).map(p, p.?page.orValue("")).filter(x, x != "")
+let file_pages = files_sid == cur_sid && size(raw_files) > 0 ? raw_files.filter(f, f.kind == "page").map(f, f.name) : st_pages
+let eff_page = page != "" ? page : file_pages.first().orValue("")
+let cur_idx = file_pages.indexOf(eff_page)
+let prev_page = cur_idx > 0 ? file_pages.slice(cur_idx - 1, cur_idx).first().orValue("") : ""
+let next_page = cur_idx >= 0 && cur_idx + 1 < size(file_pages) ? file_pages.slice(cur_idx + 1, cur_idx + 2).first().orValue("") : ""
+
+query doc = hero_memory.registry.collection_page(req={sid=cur_sid, page=eff_page})
+    when eff_page != ""
+    remote
+query page_qa = hero_memory.qa.qa_list(req={workspace=cur_ws, collection=cur_sid, page=eff_page})
+    when eff_page != ""
+    remote
+
+let col_name = col.?value.?name.orValue(cur_sid)
+let content = doc.?value.?content.orValue("")
+let meta_bytes = raw_files.filter(f, f.name == eff_page).map(f, f.size_bytes).first().orValue(size(content))
+let meta_etag = raw_files.filter(f, f.name == eff_page).map(f, f.etag).first().orValue("—")
+let pairs = page_qa.?value.?pairs.orValue([])
+let src_path = col.?value.?path.orValue("") + (eff_page != "" ? "/" + eff_page : "")
+
+MemFrame active="reader" ws=cur_ws crumbs=[{label="Collections", to=("collections?ws=" + cur_ws)}, {label=col_name, to=("collection?ws=" + cur_ws + "&sid=" + cur_sid)}, {label=(eff_page != "" ? eff_page : "Reader"), to=""}]
+    on workspace_change: set ws = ws
+    PageHead (eff_page != "" ? eff_page : col_name) sub=("Source: " + src_path)
+        if size(file_pages) > 0
+            Select file_pages value=eff_page width="220px"
+                on change: set page = value
+        Button "Prev" icon="chevron-left" size=sm disabled=(prev_page == "")
+            on click: set page = prev_page
+        Button "Next" icon="chevron" size=sm disabled=(next_page == "")
+            on click: set page = next_page
+        CopyButton content label="Copy Markdown"
+        if content != ""
+            Download (eff_page.replace("/", "_") + ".md") label="Export .md" text=content mime="text/markdown"
+        Button "Collection Detail" size=sm
+            on click: go collection(ws=cur_ws, sid=cur_sid, page=eff_page)
+
+    if highlight != ""
+        Banner ("Cited passage: “" + highlight + "”") tone=info
+
+    LoadError of=doc method="hero_memory.registry.collection_page" retry=true
+        on retry: reload doc
+
+    if page_sts.loading && eff_page == ""
+        Skeleton rows=8
+    elif eff_page == ""
+        Column gap=2 align=center
+            EmptyState "No Markdown pages found in this collection yet."
+            Row gap=2
+                Button "Scan Collection Files" icon="refresh" tone=primary
+                    on click: load_files(s=cur_sid)
+                Button "Back to Collection"
+                    on click: go collection(ws=cur_ws, sid=cur_sid)
+    else
+        El style="display:grid;grid-template-columns:minmax(0, 1fr) 320px;gap:16px;align-items:start"
+            Card padding=5
+                if doc.loading && !doc.?value.hasValue()
+                    Skeleton rows=10
+                else
+                    Markdown content
+
+            Column gap=3
+                Card padding=3
+                    Column gap=2
+                        Heading "Document Provenance" size=15.0
+                        KeyValue [["Collection", col_name + " (" + cur_sid + ")"], ["Page", eff_page], ["Size", string(meta_bytes) + " B"], ["ETag", meta_etag], ["Q&A Pairs", string(size(pairs))]]
+                        CopyButton src_path label="Copy Source Path"
+                Card padding=3
+                    Column gap=2
+                        Heading ("Page Q&A (" + string(size(pairs)) + ")") size=15.0
+                        if page_qa.loading && !page_qa.?value.hasValue()
+                            Skeleton rows=3
+                        elif size(pairs) == 0
+                            Text "No Q&A pairs extracted for this page yet." tone=mut size=14
+                        else
+                            El style="max-height:480px;overflow:auto;display:flex;flex-direction:column;gap:8px"
+                                for p in pairs key p.id max 40
+                                    Card padding=2
+                                        Column gap=1
+                                            if p.?dimension.orValue("") != ""
+                                                Pill p.?dimension.orValue("") tone=accent
+                                            El p.?question.orValue(p.id) tag="b" style="font-size:12px"
+                                            Text p.?answer.orValue("") tone=mut size=14
+
+    for k in [cur_sid].filter(x, x != files_sid && !load_files.running) key k max 1
+        Debounce k
+            on settle: load_files(s=cur_sid)

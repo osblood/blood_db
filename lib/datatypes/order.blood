@@ -1,0 +1,11 @@
+namespace datatypes
+
+/// Bits that sort as the numbers do.
+@overflow(wrap)
+priv fn sortable(x: f64) -> u64 {
+    let bits = std.f64.to_bits(x)
+    if bits >> 63 == 1 { ~bits } else { bits | (1u64 << 63) }
+}
+
+@overflow(wrap)
+priv fn from_sortable(k: u64) -> f64 { std.f64.from_bits(if k >> 63 == 1 { k & ~(1u64 << 63) } else { ~k }) }

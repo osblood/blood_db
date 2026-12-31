@@ -1,0 +1,90 @@
+/// What a transaction has written and not committed: the last value of each key, found by hash.
+/// Its buffers stay, so a small transaction takes no memory of its own.
+namespace space
+
+@derive(Copy)
+priv struct Op { priv key_at: u64, priv key_len: u64, priv val_at: u64, priv val_len: u64, priv put: bool }
+
+/// Only for `Space`; Blood lets another file call its functions only when they are `pub`.
+pub struct Overlay {
+    priv bytes: std.bytes.Bytes
+    priv ops: Vec<Op>
+    /// The place of each op, plus one, by the hash of its key. Zero: free.
+    priv index: Vec<u32>
+}
+
+priv const START: u64 = 64
+/// A large transaction gives its memory back.
+priv const KEEP_BYTES: u64 = 1_048_576
+
+pub fn Overlay.new() -> Overlay { Overlay { bytes: std.bytes.Bytes.new(), ops: [], index: Vec.filled<u32>(START, 0) } }
+
+pub fn Overlay.is_empty(o: Overlay) -> bool { o.ops.is_empty() }
+
+pub fn Overlay.clear(mut o: Overlay) {
+    if o.ops.is_empty() { return () }
+    if o.bytes.cap() > KEEP_BYTES || o.index.len() > START * 64 { o = Overlay.new(); return () }
+    o.ops.clear()
+    o.bytes.clear()
+    for i in 0..o.index.len() { o.index[i] = 0 }
+}
+
+@inline
+pub fn Overlay.key(o: Overlay, i: u64) -> [u8] from { o } { o.bytes.view_range(o.ops[i].key_at, o.ops[i].key_at + o.ops[i].key_len) }
+
+@inline
+pub fn Overlay.value(o: Overlay, i: u64) -> [u8] from { o } { o.bytes.view_range(o.ops[i].val_at, o.ops[i].val_at + o.ops[i].val_len) }
+
+/// The slot of `key`, or the free one where it goes.
+@overflow(wrap)
+pub fn Overlay.slot(o: Overlay, key: [u8]) -> u64 {
+    let mask = o.index.len() - 1
+    let at = std.hash.wyhash(key, 0x2f1b_77a9_04d3_5c11) & mask
+    while o.index[at] != 0 {
+        if std.bytes.eq(o.key(o.index[at].to_u64() - 1), key) { return at }
+        at = (at + 1) & mask
+    }
+    at
+}
+
+/// The op on `key`, if this transaction has one.
+pub fn Overlay.find(o: Overlay, key: [u8]) -> Option<u64> {
+    if o.ops.is_empty() { return .None }
+    let held = o.index[o.slot(key)]
+    if held == 0 { .None } else { .Some(held.to_u64() - 1) }
+}
+
+pub fn Overlay.set(mut o: Overlay, key: [u8], value: [u8], put: bool) {
+    let val_at = o.bytes.len()
+    o.bytes.push_bytes(value)
+    let at = o.slot(key)
+    if o.index[at] != 0 {
+        let i = o.index[at].to_u64() - 1
+        o.ops[i] = Op { val_at, val_len: value.len, put, ..o.ops[i] }
+        return ()
+    }
+    let key_at = o.bytes.len()
+    o.bytes.push_bytes(key)
+    o.ops.push(Op { key_at, key_len: key.len, val_at, val_len: value.len, put })
+    o.index[at] = o.ops.len().to_u32()
+    if o.ops.len() * 2 > o.index.len() {
+        o.index = Vec.filled<u32>(o.index.len() * 4, 0)
+        for i in 0..o.ops.len() {
+            let free = o.slot(o.key(i))
+            o.index[free] = (i + 1).to_u32()
+        }
+    }
+}
+
+/// The ops whose key is in `[from, to)`, by key. An empty `to` is no end.
+pub fn Overlay.between(o: Overlay, from: [u8], to: [u8]) -> Vec<u64> {
+    let found: Vec<u64> = []
+    for i in 0..o.ops.len() {
+        let k = o.key(i)
+        if std.bytes.cmp(k, from) is .Less { continue }
+        if to.len > 0 && !(std.bytes.cmp(k, to) is .Less) { continue }
+        found.push(i)
+    }
+    found.sort_unstable_by { a, b => std.bytes.cmp(o.key(a), o.key(b)) }
+    found
+}

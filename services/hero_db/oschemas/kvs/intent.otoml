@@ -1,0 +1,768 @@
+O:
+format  = "hero.intent/1"
+level   = "domain"
+module  = "hero_db"
+domain  = "kvs"
+summary = "hero_db KVS domain — database lifecycle and Redis key/value, hash, list, set, and stream operations"
+source_hash = "sha256:9767a345179b1cd8fb23bf0094b816e696ebc699c40b801ebc19a85ad61c9ec9"
+
+purposes = [
+  "create a new database",
+  "list all databases",
+  "check if a key exists in the redis store",
+  "remove a key from the hero_db database",
+  "how many databases are there?",
+  "can I see the status of database 3?",
+  "find keys matching user:* in the redis database",
+  "my database seems to be missing",
+  "the value for the key 'mykey' in redis is empty",
+  "the counter key is not incrementing in redis",
+  "I need the remaining time on a key in redis",
+  "set a key in redis only if it is missing",
+  "add an entry to the log stream with severity and message",
+  "read the last ten entries from the notification stream",
+  "database 2 shows as inactive in redis",
+  "how many items are in the event stream on db 2",
+  "trim the audit stream to keep only the latest 1000 entries",
+  "show me the metadata of the orders stream",
+  "delete entry '1718000000000-0' from the stream 'jobs'",
+  "fetch all entries from the stream 'alerts' between ids '-' and '+'",
+]
+
+[[method]]
+name    = "database_create"
+summary = "Returns db index"
+purposes = [
+  "provision a new database",
+  "create a new database for the analytics team and tell me its number",
+  "The new database didn't return an index after creation",
+  "I need a fresh database to store user sessions",
+  "setup database 7 for the analytics pipeline",
+]
+
+[[method]]
+name    = "database_list"
+summary = "All databases with number, name and status, plus the current one"
+purposes = [
+  "show me all databases",
+  "what databases are currently active?",
+  "I can't see any databases in the list",
+  "list the databases I have access to",
+  "Can you list databases for production",
+]
+
+[[method]]
+name    = "database_info"
+summary = "Status of one database by number"
+purposes = [
+  "check status of database 3",
+  "is database 2 active or inactive?",
+  "database 1 shows as inactive and I need it active",
+  "I need to know the status of database 0",
+  "What is the status of database 4",
+]
+
+[[method]]
+name    = "database_delete"
+summary = "Db 0 protected"
+purposes = [
+  "remove database 6",
+  "can I delete database 9?",
+  "database 8 has corrupt data and needs to be removed",
+  "I want to delete an unused database to free a slot",
+  "destroy database 3 that was used for testing",
+]
+
+[[method]]
+name    = "redis_exec"
+summary = "Run one raw Redis command string (e.g"
+purposes = [
+  "I want to type a custom Redis command and see the result",
+  "Send a custom Redis command to database 0 and show me the output",
+  "the command I sent to redis came back with an error",
+  "Run the SLOWLOG GET command on database 2",
+  "Send a SLOWLOG RESET command to database 0",
+]
+
+[[method]]
+name    = "redis_info"
+summary = "Server health and the admin database's (db 0) key/memory summary"
+purposes = [
+  "what is the health status of the redis server",
+  "check the memory usage of the redis server from the admin database",
+  "give me the key count and memory of the admin database",
+  "the redis server seems slow, show me its stats",
+  "I need the uptime and key summary of the redis server",
+]
+
+[[method]]
+name    = "redis_keys"
+summary = "Keys matching a glob pattern"
+purposes = [
+  "find all keys that start with 'session:' in database 0",
+  "search for keys matching 'cache:*' in database 0",
+  "Show me all keys matching 'user:*' on db 3",
+  "Get the list of keys with prefix 'test' in database 4",
+  "How many keys match the pattern 'data:*'",
+]
+
+[[method]]
+name    = "redis_get"
+summary = "Read a string key"
+purposes = [
+  "get the string stored under key 'settings' from database 1",
+  "Retrieve the value of key 'flag' from db 0",
+  "I need to retrieve the stored value for key 'mykey'",
+  "fetch the content of key 'version' from the database",
+]
+
+[[method]]
+name    = "redis_set"
+summary = "Set a string key, overwriting any value"
+purposes = [
+  "write the string 'hello' to key 'greeting' in redis",
+  "set key 'flag' to 'true' in database 3",
+  "update the key 'status' to 'active' in the database",
+  "I want to assign a value to a new key in redis",
+  "I want to set the key 'mode' to 'production' in database 1",
+]
+
+[[method]]
+name    = "redis_del"
+summary = "Deleted count"
+purposes = [
+  "delete the key 'temp'",
+  "can I delete the key 'cache' from database 0",
+  "Delete the key 'lock' from database 2 after the operation completes",
+  "clean up the key 'test' from the database",
+  "Erase the stale key 'temp' from database 3",
+]
+
+[[method]]
+name    = "redis_exists"
+summary = "True if the key exists"
+purposes = [
+  "is the key 'lock' present in redis",
+  "does key 'flag' exist in database 2",
+  "Check if the key 'init' exists in database 0",
+  "Determine whether the key 'expected' is present in database 1",
+  "confirm if key 'version' is available in redis",
+]
+
+[[method]]
+name    = "redis_exists_many"
+summary = "Which of several keys exist, without returning their values"
+purposes = [
+  "Which of the keys 'a', 'b' and 'c' exist",
+  "Check in one call if 'color' and 'size' are present in database 2",
+  "checking the presence of many keys one by one is slow",
+  "Tell me which of these keys are missing without fetching the values",
+]
+
+[[method]]
+name    = "redis_expire"
+summary = "True if TTL set"
+purposes = [
+  "set TTL of key 'temp' to 60 seconds",
+  "can I make key 'session' expire in 30 minutes?",
+  "add a TTL of 5 minutes to key 'session' in database 0",
+  "I want the key 'token' to auto-delete after 1 hour",
+  "expire key 'lock' in 10 seconds on database 1",
+]
+
+[[method]]
+name    = "redis_ttl"
+summary = "S"
+purposes = [
+  "show remaining time for key 'cache'",
+  "how many seconds left on key 'temp'?",
+  "check TTL of key 'token' to see when it expires",
+  "I need to know when the key 'block' will expire",
+]
+
+[[method]]
+name    = "redis_key_type"
+summary = "Redis type of a key (string, list, set, hash, zset, stream) or none"
+purposes = [
+  "check the type of key 'data'",
+  "Find out the Redis type of key 'mykey'",
+  "What data type does key 'config' have",
+  "Get the key type of 'stream' on database 0",
+]
+
+[[method]]
+name    = "redis_incr"
+summary = "Add 1 to an integer string key (created as 0 if missing)"
+purposes = [
+  "Bump the 'counter' key by 1 on db 0",
+  "The visit counter is not going up when I load the page",
+  "My page view count is stuck on db 3",
+  "I need to increase the click count",
+  "Add one to the logins counter on db 1",
+]
+
+[[method]]
+name    = "redis_decr"
+summary = "Subtract 1 from an integer string key"
+purposes = [
+  "Subtract 1 from the 'stock' key on db 1",
+  "can I subtract 1 from 'remaining'?",
+  "Decrease the 'attempts' key by 1 after a failed action in db 2",
+  "Lower the retry limit key by 1 on db 0",
+  "Reduce the 'tickets' key by 1 on db 3",
+]
+
+[[method]]
+name    = "redis_incrby"
+summary = "Add a signed amount to an integer string key"
+purposes = [
+  "can I increase key 'points' by 50?",
+  "The 'score' key increased by 200 instead of the 50 I asked for",
+  "I need to add a specific amount to a counter",
+  "increment 'balance' by 100 on database 2",
+]
+
+[[method]]
+name    = "redis_decrby"
+summary = "Subtract an amount from an integer string key"
+purposes = [
+  "Take away 10 from the 'score' key on db 2",
+  "can I decrease 'health' by 20?",
+  "The 'power' key value didn't change after I attempted to reduce it by 30",
+  "Reduce the 'stock' key by the exact quantity sold on db 2",
+  "Lower the 'points' key by 30 on db 0",
+]
+
+[[method]]
+name    = "redis_append"
+summary = "New byte len"
+purposes = [
+  "append 'more' to key 'log'",
+  "I need to attach a timestamp to the end of the 'log' key",
+  "The 'trace' key is not growing when I append to it",
+  "Concatenate 'suffix' to the value of key 'data' on db 0",
+  "Add a newline to the end of the 'trace' key on db 1",
+]
+
+[[method]]
+name    = "redis_strlen"
+summary = "Length of a string value in bytes"
+purposes = [
+  "get length of key 'description'",
+  "how long is the string in key 'content'?",
+  "The 'notes' key seems truncated, I need to see its byte count",
+  "What is the byte size of the 'header' key on db 1",
+  "Tell me the byte length of the 'notes' key on db 0",
+]
+
+[[method]]
+name    = "redis_getrange"
+summary = "Substring of a string value by inclusive byte range"
+purposes = [
+  "Extract characters 2 through 5 from the 'data' key on db 1",
+  "can I extract characters 0-3 from key 'token'?",
+  "Get the first 10 characters of key 'prefix' on db 0",
+  "I want to read a portion of a string value",
+  "Slice the 'config' key from position 1 to 10 on db 2",
+]
+
+[[method]]
+name    = "redis_setnx"
+summary = "True if written"
+purposes = [
+  "set key 'lock' only if it does not exist",
+  "can I set a key without overwriting an existing one?",
+  "the key 'init' was overwritten when it shouldn't have been",
+  "Only write to the 'flag' key if it doesn't already exist",
+  "Write the value 'true' to key 'deploy' only if it is missing on db 3",
+]
+
+[[method]]
+name    = "redis_mset"
+summary = "Set many string keys at once from a flat key,value list"
+purposes = [
+  "set multiple keys at once: a=1 b=2",
+  "can I set keys 'x' and 'y' in one call?",
+  "setting keys one by one is too slow",
+  "Store several key-value pairs in one command on database 2",
+  "mset key1 val1 key2 val2 on database 0",
+]
+
+[[method]]
+name    = "redis_mget"
+summary = "Read many string keys at once"
+purposes = [
+  "Fetch the values of keys 'color' and 'size' together",
+  "Get 'temperature' and 'humidity' from database 2 in one call",
+  "reading multiple keys individually is inefficient",
+  "I want to get the values of multiple keys without looping",
+]
+
+[[method]]
+name    = "redis_scan"
+summary = "Iterate keys incrementally with a cursor, safe on large databases"
+purposes = [
+  "Scan the redis keys matching user:* in database 3",
+  "How do I iterate over all keys without blocking the redis server?",
+  "The keys command is taking too long on the production redis",
+  "I need to list all keys in the redis database without crashing it",
+  "Start a cursor scan on redis db 1 for cache:*",
+]
+
+[[method]]
+name    = "redis_ping"
+summary = "Health check of the key-value store"
+purposes = [
+  "Ping the redis database on db 0 with a custom message",
+  "Is the redis server responsive?",
+  "The redis ping returns nothing",
+  "Check if the redis server on db 0 is alive",
+  "Send a ping with message 'test' to database 2",
+]
+
+[[method]]
+name    = "redis_hset"
+summary = "New fields created"
+purposes = [
+  "Add the phone number 555-1234 to the contact hash on db 1",
+  "I need to add a new property to the product hash",
+  "Set the field 'age' to '30' in the profile hash on db 2",
+  "Put the address into the customer hash",
+]
+
+[[method]]
+name    = "redis_hget"
+summary = "Read one hash field"
+purposes = [
+  "Get the email field from the user hash",
+  "Read the email from the user hash on db 0",
+  "The phone number field in the user hash is empty",
+  "Retrieve the phone number field from the user hash on db 1",
+  "I want to read the 'owner' field from the project hash on db 2",
+]
+
+[[method]]
+name    = "redis_hgetall"
+summary = "All fields and values of a hash"
+purposes = [
+  "Dump the entire user hash contents",
+  "Retrieve all fields from the user hash on db 0",
+  "The user hash doesn't contain any data when I retrieve it",
+  "I need to see all key-value pairs in the session hash",
+  "Get all key-value pairs from the settings hash on db 2",
+]
+
+[[method]]
+name    = "redis_hdel"
+summary = "Deleted count"
+purposes = [
+  "Erase the phone field from the user hash",
+  "How can I delete a field from the config hash?",
+  "The old password field is still in the user hash",
+  "Delete the deprecated field from the config hash on db 1",
+  "Remove the temp field from the session hash on db 0",
+]
+
+[[method]]
+name    = "redis_hmset"
+summary = "Set several hash fields from a flat field,value list"
+purposes = [
+  "Set multiple fields in the user hash at once",
+  "Can I set several hash fields in a single command?",
+  "I need to set both 'city' and 'country' fields in the location hash on db 1",
+  "Write the name and email fields to the user hash in one call",
+  "I want to set the 'title' and 'author' fields in the book hash on db 0",
+]
+
+[[method]]
+name    = "redis_hmget"
+summary = "Read several hash fields"
+purposes = [
+  "Get the name and email fields from the user hash",
+  "Fetch the name and email from the user hash together",
+  "The title and author fields in the book hash are blank",
+  "Get the city and zip from the address hash",
+  "Retrieve the title and author from the book hash on db 2",
+]
+
+[[method]]
+name    = "redis_hexists"
+summary = "True if the hash has the field"
+purposes = [
+  "Check if the email field exists in the user hash",
+  "Is there an email field in the user hash on db 0",
+  "The email field is not present in the user hash",
+  "I need to verify the field exists before reading it",
+]
+
+[[method]]
+name    = "redis_hlen"
+summary = "Number of fields in a hash"
+purposes = [
+  "Count the number of fields in the user hash",
+  "What is the size of the user hash in terms of fields?",
+  "The user hash seems too large",
+  "I need to know the size of the session hash",
+  "Get the field count of the settings hash on db 0",
+]
+
+[[method]]
+name    = "redis_hkeys"
+summary = "Field names of a hash"
+purposes = [
+  "List all field names in the user hash",
+  "Enumerate the keys of the user hash",
+  "The field names of the config hash are not showing",
+  "Show me the field names of the settings hash",
+  "Retrieve all field names from the profile hash on db 4",
+]
+
+[[method]]
+name    = "redis_hvals"
+summary = "Values of a hash"
+purposes = [
+  "What are the values in the user hash?",
+  "Get the values of the session hash",
+  "The values in the settings hash are null",
+  "Print the values of the login hash",
+]
+
+[[method]]
+name    = "redis_hincrby"
+summary = "Add a signed integer to a hash field"
+purposes = [
+  "Add one to the login count field in the user hash",
+  "How do I increase a counter in a redis hash?",
+  "The login counter in the user hash is stuck at 0",
+  "I want to add 5 to the score field in the game hash",
+  "Add 100 to the visits field in the page hash on db 1",
+]
+
+[[method]]
+name    = "redis_lpush"
+summary = "New list len"
+purposes = [
+  "Insert a message at the start of the log list",
+  "I want to prepend a new alert to the top of the notification list on db 2",
+  "Push the newest error message to the head of the error list on db 3",
+  "I need to put a new item at the beginning of the event list",
+  "Put 'start' at the beginning of the task list on db 0",
+]
+
+[[method]]
+name    = "redis_rpush"
+summary = "New list len"
+purposes = [
+  "Queue the new event at the rear of the event list",
+  "I need to append the result to the end of the results list on db 2",
+  "Enqueue the new job at the back of the queue list",
+  "Push 'end' to the tail of the event list on db 3",
+]
+
+[[method]]
+name    = "redis_lpop"
+summary = "Remove and return the head of a list"
+purposes = [
+  "Remove the first element from the queue list",
+  "How can I pop the front of the event list?",
+  "I want to take the first element from the event list on database 2",
+  "Take the first item off the event list in database 3",
+]
+
+[[method]]
+name    = "redis_rpop"
+summary = "Remove and return the tail of a list"
+purposes = [
+  "I need to remove the last entry from the history list on db 3",
+  "How do I pop the tail element from the job list?",
+  "Remove and return the tail element of the job queue on db 5",
+  "Pop the last item from the pending list on database 2",
+  "Pop the last item from the task list in database 2",
+]
+
+[[method]]
+name    = "redis_lrange"
+summary = "List elements by inclusive index range"
+purposes = [
+  "I need to see the elements of the log list from position 3 to 7 on db 4",
+  "Can I view the event list items from index 5 to 15?",
+  "The task list slice from index 0 to 10 shows only 5 items",
+  "I want to view the first 10 items of the task queue on db 3",
+  "Get the entire task list by using range 0 to -1",
+]
+
+[[method]]
+name    = "redis_llen"
+summary = "Number of elements in a list"
+purposes = [
+  "Count the number of items in the queue list",
+  "How many elements are in the queue list?",
+  "The queue list seems empty",
+  "Check the length of the task list on db 3",
+  "Get the size of the task list on db 2",
+]
+
+[[method]]
+name    = "redis_lindex"
+summary = "Element at an index"
+purposes = [
+  "Get the job list entry at index 3",
+  "What is the element at index 8 in the job list on db 2?",
+  "Show me the item at position 0 in the notification list on db 3",
+  "Retrieve the element at index 0 from the log list in db 4",
+]
+
+[[method]]
+name    = "redis_lset"
+summary = "Overwrite the element at an index"
+purposes = [
+  "Change the value at index 5 of the event list to 'updated'",
+  "Modify the element at index 2 in the task list",
+  "The job list contains an incorrect entry at position 4",
+  "I need to replace the first element of the job list with 'updated'",
+  "Update list index 0 to 'start' on the task list db 1",
+]
+
+[[method]]
+name    = "redis_lrem"
+summary = "Removed count"
+purposes = [
+  "Remove every instance of 'temp' from the event list",
+  "Purge all 'temp' values from the task list",
+  "I want to remove all occurrences of 'debug' from the log list on db 1",
+  "Strip all 'error' entries from the task list",
+  "Remove 2 occurrences of 'retry' from the queue list on db 2",
+]
+
+[[method]]
+name    = "redis_sadd"
+summary = "Added count"
+purposes = [
+  "Insert 'member1' into the set of active users",
+  "Add the new user ID to the active set",
+  "The user set is missing a member",
+]
+
+[[method]]
+name    = "redis_srem"
+summary = "Removed count"
+purposes = [
+  "Remove 'temporary' from the allowed set on db 1",
+  "Expel 'obsolete' from the session set on db 2",
+  "Eliminate the outdated role 'editor' from the permissions set",
+  "Wipe 'editor' from the access set on db 0",
+  "Erase 'token123' from the blacklist set on db 4",
+]
+
+[[method]]
+name    = "redis_smembers"
+summary = "All members of a set"
+purposes = [
+  "Get the entire membership of the pending orders set",
+  "Fetch all entries from the team membership set",
+  "Retrieve all members of the admin set on database 4",
+]
+
+[[method]]
+name    = "redis_scard"
+summary = "Number of members in a set"
+purposes = [
+  "What is the size of the user set?",
+  "Check the size of the online set",
+  "Return the count of the banned set",
+  "Get the cardinality of the active set on db 2",
+]
+
+[[method]]
+name    = "redis_sismember"
+summary = "True if the value is in the set"
+purposes = [
+  "Check if 'admin' is in the roles set on db 2",
+  "Is the IP in the blacklist set?",
+  "I need to check if 'viewer' is a member of the access set on db 4",
+]
+
+[[method]]
+name    = "redis_spop"
+summary = "Remove and return a random set member"
+purposes = [
+  "Pop a random member from the user set",
+  "What is a random item from the 'draw' set?",
+  "Take out a random element from the queue set",
+  "Remove a random entry from the blacklist set",
+  "Pull a random element from the role set",
+]
+
+[[method]]
+name    = "redis_sunion"
+summary = "Union of several sets"
+purposes = [
+  "Combine all members from sets 'set1', 'set2', and 'set3'",
+  "Find the union of the admin and moderator sets",
+  "Get the combined members from both permission sets",
+  "Merge all elements from the user and guest sets",
+  "Compute the union of sets 'group1' and 'group2' in db 1",
+]
+
+[[method]]
+name    = "redis_sinter"
+summary = "Intersection of several sets"
+purposes = [
+  "Find the intersection of the frequent and loyal sets",
+  "Compute the intersection of the active and vip sets",
+  "I need the overlap of 'frequent' and 'loyal' customer sets",
+  "What items are in both the subscriber and premium sets?",
+]
+
+[[method]]
+name    = "redis_sdiff"
+summary = "Members of the first set not in the others"
+purposes = [
+  "Show me members in 'set1' that are not in 'set2'",
+  "I need the elements that are in 'new' but missing from 'old' set on db 2",
+  "I have duplicates, I need to see what's only in 'source' set",
+  "Show me what is in the 'online' set that is not in the 'offline' set on db 0",
+  "I want to see members of 'backup' that are not in 'current' on db 4",
+]
+
+[[method]]
+name    = "redis_zadd"
+summary = "Newly added count"
+purposes = [
+  "Add user 'alice' with score 100 to the sorted set 'leaderboard'",
+  "How do I insert a member with score into 'highscores'?",
+  "I need to put 'player1' with rank 50 into the 'ranking' zset",
+  "Store a new entry with score 200 in the 'scores' sorted set",
+  "I want to add 'Charlie' with score 300 to the 'leaderboard' sorted set in database 0",
+]
+
+[[method]]
+name    = "redis_zcard"
+summary = "Number of members in a sorted set"
+purposes = [
+  "How many entries are in the 'leaderboard' zset?",
+  "The 'rankings' set seems empty, I need its size",
+  "I need the number of elements in the 'highscores' sorted set",
+  "How many items are in the 'rankings' zset on database 3?",
+]
+
+[[method]]
+name    = "redis_zrange"
+summary = "Lowest score first"
+purposes = [
+  "Get the top 10 members from the sorted set 'leaderboard'",
+  "What are the members from rank 0 to 5 in 'highscores'?",
+  "I need to list the first 20 players in the 'ranking' zset",
+  "Retrieve the members from rank 10 to 20 in the 'scores' sorted set",
+  "I want to retrieve the first 5 members from the 'leaderboard' zset on db 0",
+]
+
+[[method]]
+name    = "redis_zrem"
+summary = "Removed count"
+purposes = [
+  "Remove user 'bob' from the sorted set 'leaderboard'",
+  "How do I delete a member from the 'highscores' zset?",
+  "I want to take out 'player2' from the 'ranking' set",
+  "Delete member 'Alice' from the 'scores' zset on db 1",
+  "I want to remove 'Charlie' from the 'highscores' sorted set on db 2",
+]
+
+[[method]]
+name    = "redis_zscore"
+summary = "Score of one sorted-set member"
+purposes = [
+  "What is the score of 'alice' in the 'leaderboard'?",
+  "I need the score of 'Charlie' in the 'ranking' zset on db 0",
+  "What is the rank score of 'Alice' in the 'leaderboard' on db 3?",
+  "Get the score of 'Bob' from the 'scores' zset in database 4",
+  "Check the score of 'beta' in the 'leaderboard'",
+]
+
+[[method]]
+name    = "redis_dbsize"
+summary = "Number of keys in a database"
+purposes = [
+  "Count the total keys in database 0",
+  "How many keys are stored in db 3?",
+  "Check how many keys are in database 6",
+  "What is the key count of database 1?",
+  "Return the key count for database 2",
+]
+
+[[method]]
+name    = "redis_flushdb"
+summary = "Empties db"
+purposes = [
+  "Delete all keys in database 1",
+  "How do I empty database 4?",
+  "I need to clear out the entire database 0",
+  "Wipe all data from database 3",
+  "Flush database 2 completely",
+]
+
+[[method]]
+name    = "stream_add"
+summary = "Returns entry id"
+purposes = [
+  "I want to add an entry to the 'alerts' stream with fields 'level=critical'",
+  "How do I push a message to the stream 'logs'?",
+  "I need to append a record to the 'notifications' stream",
+  "Append a message to the 'chat' stream",
+  "Put a new record into stream 'stream1' with fields 'key1=value1'",
+]
+
+[[method]]
+name    = "stream_range"
+summary = "Stream entries between two ids in order (default whole stream)"
+purposes = [
+  "Show me the last 10 entries from the stream 'alerts'",
+  "List entries from '100-0' to '200-0' in the 'orders' stream",
+  "Fetch stream entries from 'chat' between ids '500-0' and '600-0'",
+  "I want to list entries in the 'events' stream from start to end",
+  "I need to view entries from id '300-0' to '400-0' in the 'notifications' stream on db 1",
+]
+
+[[method]]
+name    = "stream_len"
+summary = "Number of entries in a stream"
+purposes = [
+  "How many entries are in the stream 'notifications'?",
+  "What is the length of the 'alerts' stream?",
+  "I need the size of the 'events' stream",
+  "Count the entries in the 'orders' stream",
+  "Tell me the length of stream 'stream1' in database 2",
+]
+
+[[method]]
+name    = "stream_trim"
+summary = "Removed count"
+purposes = [
+  "Trim the stream 'logs' to keep only the last 1000 entries",
+  "How do I limit the size of the 'events' stream to 500?",
+  "The 'notifications' stream is too large, I need to cut it down",
+  "I want to shrink the 'alerts' stream to max 200 entries",
+  "Reduce the 'stream1' stream to only the newest 1000 entries",
+]
+
+[[method]]
+name    = "stream_info"
+summary = "Stream metadata (length, first/last id, groups) as JSON"
+purposes = [
+  "Retrieve the stream info for 'orders'",
+  "Get the stream info for 'events'",
+  "I want to see the metadata of the 'alerts' stream on db 0",
+  "Inspect the structure of the 'notifications' stream",
+  "I need the stream information for the 'orders' stream on db 5",
+]
+
+[[method]]
+name    = "stream_delete"
+summary = "Removed count"
+purposes = [
+  "Delete entries with ids '123-0' and '456-0' from stream 'events'",
+  "How do I remove specific messages from the 'logs' stream?",
+  "I need to clean up some entries from the 'alerts' stream",
+  "Remove specific entries from the 'notifications' stream",
+  "Erase the entries with ids '789-0' and '101-0' from stream 'stream1' in db 2",
+]

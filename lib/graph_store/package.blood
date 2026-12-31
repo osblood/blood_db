@@ -1,0 +1,9 @@
+/// A graph of nodes and edges on the data types of one database, with the ontologies that say what may be in it.
+Package {
+    name: "graph_store"
+    deps: [
+        Dep { name: "datatypes", source: .Path { path: "../datatypes" }, caps: [.Fs] },
+        Dep { name: "space", source: .Path { path: "../space" }, caps: [.Fs] },
+        Dep { name: "numbers", source: .Path { path: "../numbers" } },
+    ]
+}

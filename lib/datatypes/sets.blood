@@ -1,0 +1,126 @@
+namespace datatypes
+
+pub fn Db.sadd(mut d: Db, key: [u8], members: Vec<Vec<u8>>) -> u64 needs { std.sys.Fs } fails { space.Broken, Refused } {
+    let head = claim(mut d, key, .Set)?
+    let rows = under('S', key)
+    let new: u64 = 0
+    for m in members {
+        let row = joined(rows, m.view_of())
+        if !(d.space.has(row.view_of())?) { d.space.put(row.view_of(), b"")?; new += 1 }
+    }
+    if new > 0 { head.n[0] += new; settle(mut d, key, head)? }
+    new
+}
+
+/// A name of another family has none of them.
+pub fn Db.srem(mut d: Db, key: [u8], members: Vec<Vec<u8>>) -> u64 needs { std.sys.Fs } fails { space.Broken } { take_out(mut d, key, .Set, 'S', members)? }
+
+pub fn Db.shas(mut d: Db, key: [u8], member: [u8]) -> bool needs { std.sys.Fs } fails { space.Broken, Refused } {
+    expect(mut d, key, .Set)? is .Some(_) && d.space.has(joined(under('S', key), member).view_of())?
+}
+
+pub fn Db.smembers(mut d: Db, key: [u8]) -> Vec<Vec<u8>> needs { std.sys.Fs } fails { space.Broken, Refused } { parts_of(mut d, key, .Set, 'S')? }
+
+pub fn Db.scard(mut d: Db, key: [u8]) -> u64 needs { std.sys.Fs } fails { space.Broken, Refused } { count_of(mut d, key, .Set)? }
+
+@derive(Copy)
+pub enum SetOp { Inter, Union, Diff }
+
+/// What sets have together, all that is in one of them, or what only the first has. At most `limit`, 0: all.
+pub fn Db.combine(mut d: Db, op: SetOp, keys: Vec<Vec<u8>>, limit: u64) -> Vec<Vec<u8>> needs { std.sys.Fs } fails { space.Broken, Refused } {
+    // One that is no set is refused, also when it would not matter.
+    for k in keys { let _ = expect(mut d, k.view_of(), .Set)? }
+    if keys.is_empty() { return [] }
+    let all = d.smembers(keys[0].view_of())?
+    if op is .Union {
+        for i in 1..keys.len() { all.append_move(d.smembers(keys[i].view_of())?) }
+        all.sort_unstable_by { a, b => std.bytes.cmp(a.view_of(), b.view_of()) }
+        all.dedup()
+        if limit > 0 { all.truncate(limit) }
+        return all
+    }
+    let others: Vec<Vec<u8>> = [under('S', keys[i].view_of()) for i in 1..keys.len()]
+    let kept: Vec<Vec<u8>> = []
+    for m in all {
+        if limit > 0 && kept.len() == limit { break }
+        let stays = true
+        for o in others {
+            let there = d.space.has(joined(o, m.view_of()).view_of())?
+            if there != (op is .Inter) { stays = false; break }
+        }
+        if stays { kept.push(m.clone()) }
+    }
+    kept
+}
+
+/// Puts the outcome in `to`, over whatever that holds. How many there are.
+pub fn Db.combine_into(mut d: Db, op: SetOp, to: [u8], keys: Vec<Vec<u8>>) -> u64 needs { std.sys.Fs } fails { space.Broken, Refused } {
+    let all = d.combine(op, keys, 0)?
+    let _ = d.del(to)?
+    if all.is_empty() { 0 } else { d.sadd(to, all)? }
+}
+
+/// Moves a member. False: it was not there.
+pub fn Db.smove(mut d: Db, from: [u8], to: [u8], member: [u8]) -> bool needs { std.sys.Fs } fails { space.Broken, Refused } {
+    let _ = expect(mut d, from, .Set)?
+    if d.srem(from, [member.to_vec()])? == 0 { return false }
+    let _ = d.sadd(to, [member.to_vec()])?
+    true
+}
+
+/// `count` different places out of `n`, in order.
+priv fn draw(mut d: Db, n: u64, count: u64) -> Vec<u64> {
+    if count >= n { return [i for i in 0..n] }
+    // Floyd: each choice of places is as likely as any other.
+    let taken: Map<u64, bool> = Map.new()
+    for top in n - count..n {
+        let i = below(mut d, top + 1)
+        if taken.contains(i) { taken.insert(top, true) } else { taken.insert(i, true) }
+    }
+    let all = taken.keys()
+    all.sort_unstable()
+    all
+}
+
+/// The parts at these places, which are in order.
+priv fn parts_at(d: Db, rows: Vec<u8>, at: Vec<u64>) -> Vec<Vec<u8>> needs { std.sys.Fs } fails { space.Broken } {
+    let found: Vec<Vec<u8>> = []
+    let i: u64 = 0
+    if at.len() > 0 {
+        d.space.prefix(rows.view_of()) { k, _ =>
+            if at[found.len()] == i { found.push(k[rows.len()..].to_vec()) }
+            i += 1
+            found.len() < at.len()
+        }?
+    }
+    found
+}
+
+/// Takes `count` members out by chance.
+pub fn Db.spop(mut d: Db, key: [u8], count: u64) -> Vec<Vec<u8>> needs { std.sys.Fs } fails { space.Broken, Refused } {
+    let Some(head) = expect(mut d, key, .Set)? else { return [] }
+    let at = draw(mut d, head.n[0], count)
+    let out = parts_at(d, under('S', key), at)?
+    let _ = d.srem(key, out)?
+    out
+}
+
+/// So many can be asked for by chance.
+pub const MOST_DRAWN: u64 = 1_000_000
+
+/// Members of a set, or fields of a hash, by chance: `count` different ones, or, below zero, so many that may be the same.
+pub fn Db.random(mut d: Db, key: [u8], family: Family, count: i64) -> Vec<Vec<u8>> needs { std.sys.Fs } fails { space.Broken, Refused } {
+    if count.unsigned_abs() > MOST_DRAWN { fail refused("value is out of range") }
+    let Some(head) = expect(mut d, key, family)? else { return [] }
+    let rows = under(if family is .Hash { 'H' } else { 'S' }, key)
+    if count >= 0 {
+        let at = draw(mut d, head.n[0], count.to_u64())
+        let found = parts_at(d, rows, at)?
+        for i in 1..found.len() { let j = below(mut d, i + 1); found.swap(i, j) }
+        return found
+    }
+    let all = parts_of(mut d, key, family, if family is .Hash { 'H' } else { 'S' })?
+    let found: Vec<Vec<u8>> = []
+    for _ in 0..count.unsigned_abs() { let i = below(mut d, all.len()); found.push(all[i].clone()) }
+    found
+}

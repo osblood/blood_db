@@ -1,0 +1,215 @@
+/// The databases themselves, and keys, hashes, lists, sets, sorted sets and streams. Each method is one command.
+namespace db.kvs
+
+priv fn call(n: u32, words: Vec<str>) -> reply.Reply needs { db.engine.Engine } fails { rpcbin.Fault } { db.engine.ask(n, words)? }
+priv fn done(r: reply.Reply) -> OkResult { let _ = r; OkResult { result: "OK" } }
+
+priv fn many(n: u32, name: str, keys: Vec<str>) -> reply.Reply needs { db.engine.Engine } fails { rpcbin.Fault } {
+    if keys.is_empty() { fail db.engine.wrong_args(name) }
+    call(n, db.engine.with_more([name.clone()], keys))?
+}
+
+priv fn exists(n: u32) -> bool needs { db.engine.Engine } { db.engine.Engine.numbers().contains(n.to_u64()) }
+
+priv fn delete(n: u32) -> OkResult needs { db.engine.Engine, rpcbin.Caller } fails { rpcbin.Fault } {
+    db.engine.admin_only()?
+    if n == 0 { fail db.engine.refused("cannot delete database 0") }
+    db.engine.Engine.delete(n.to_u64())?
+    OkResult { result: "OK" }
+}
+
+/// Members and scores in turn.
+priv fn members(r: reply.Reply) -> Vec<ZMember> {
+    let all = db.engine.items(r)
+    [ZMember { member: db.engine.text(all[2 * i]), score: db.engine.float(all[2 * i + 1]) ?? 0.0 } for i in 0..all.len() / 2]
+}
+
+/// A key of any type as words; a stream has none.
+priv fn shown(req: RedisKeyReq) -> GetResult needs { db.engine.Engine } fails { rpcbin.Fault } {
+    let kind = db.engine.text(call(req.db, ["TYPE", req.key.clone()])?)
+    let value: Option<str> = match kind {
+        "list" => .Some(reply.display(call(req.db, ["LRANGE", req.key.clone(), "0", "-1"])?)),
+        "set" => .Some(reply.display(call(req.db, ["SMEMBERS", req.key.clone()])?)),
+        "hash" => .Some(reply.display(call(req.db, ["HGETALL", req.key.clone()])?)),
+        "zset" => {
+            let items: Vec<reply.Reply> = []
+            for m in members(call(req.db, ["ZRANGE", req.key.clone(), "0", "-1", "WITHSCORES"])?) { items.push(reply.text(m.member)); items.push(reply.Reply.Double { x: m.score }) }
+            .Some(reply.display(reply.Reply.Array { items }))
+        },
+        "string" => match call(req.db, ["GET", req.key.clone()])? { .Null => .None, r => .Some(db.engine.text(r)) },
+        _ => .None,
+    }
+    match value { .Some(v) => GetResult { value: v, key_type: kind }, .None => GetResult { value: "", key_type: "none" } }
+}
+
+pub layer KvsApi.Live: KvsApi needs { db.engine.Engine, rpcbin.Caller, std.sys.Clock } {
+    fn database_create(req: DatabaseCreateReq) -> u32 fails { rpcbin.Fault } {
+        if (req.encryption_key ?? "") != "" { fail db.engine.invalid("per-database encryption_key is not supported: a database is either unencrypted or encrypted with the server key, and at-rest encryption is currently off for new databases (hero_db#194)") }
+        if req.encrypted ?? false { fail db.engine.invalid("encrypted: true is refused: at-rest encryption is off on this server (hero_db#194), so the database would be plaintext; leave `encrypted` out or set it to false") }
+        db.engine.Engine.create(match req.db { .Some(n) => .Some(n.to_u64()), .None => .None })?.to_u32()
+    }
+    fn database_list() -> DatabaseListResult fails { rpcbin.Fault } {
+        DatabaseListResult { current_db: 0, databases: [DatabaseEntry { number: n.to_u32(), name: if n == 0 { "admin" } else { "" }, status: "active" } for n in db.engine.Engine.numbers()] }
+    }
+    fn database_info(db: u32) -> DatabaseInfoResult fails { rpcbin.Fault } {
+        DatabaseInfoResult { db_number: db, status: if exists(db) { "active" } else { "inactive" } }
+    }
+    fn database_delete(db: u32) -> OkResult fails { rpcbin.Fault } {
+        delete(db)?
+    }
+    fn redis_exec(req: RedisExecReq) -> ExecResult fails { rpcbin.Fault } {
+        let words = db.engine.words_of(req.command)
+        db.engine.may_run(words)?
+        if req.command == "" { fail db.engine.invalid("Missing 'command' parameter") }
+        let n = db.engine.index(req.db)?
+        let start = std.sys.Clock.now()
+        let r = db.engine.Engine.run(n, words)
+        ExecResult { result: reply.json(r), display: reply.display(r), error: reply.is_error(r), elapsed_ms: (std.sys.Clock.now() - start) / 1_000_000 }
+    }
+    fn command_exec(req: CommandExecReq) -> CommandExecResult fails { rpcbin.Fault } {
+        if req.argv.is_empty() { fail db.engine.invalid("Missing 'argv' parameter") }
+        let words = [w.bytes.clone() for w in req.argv]
+        db.engine.may_run(words)?
+        CommandExecResult { reply: rpcbin.Bin { bytes: reply.encode(db.engine.Engine.run(db.engine.index(req.db)?, words)) } }
+    }
+    fn redis_info() -> ServerInfo fails { rpcbin.Fault } {
+        let keys = db.engine.number(db.engine.Engine.run(0, [std.bytes.of_str("DBSIZE")]))
+        ServerInfo { status: "ok", current_db: 0, stats: ServerStats { keys: keys.to_u32(), db_size: db.engine.size_text(db.engine.Engine.size()), memory: "N/A", uptime: "N/A" } }
+    }
+    fn redis_keys(req: RedisKeysReq) -> KeysResult fails { rpcbin.Fault } {
+        let keys = db.engine.texts(call(req.db, ["KEYS", if req.pattern == "" { "*" } else { req.pattern.clone() }])?)
+        KeysResult { count: keys.len().to_u32(), keys }
+    }
+    fn redis_get(req: RedisKeyReq) -> GetResult fails { rpcbin.Fault } { shown(req)? }
+    fn redis_exists(req: RedisKeyReq) -> bool fails { rpcbin.Fault } {
+        db.engine.number(db.engine.Engine.run(db.engine.index(req.db)?, [std.bytes.of_str("EXISTS"), std.bytes.of_str(req.key)])) == 1
+    }
+    fn redis_exists_many(req: RedisMGetReq) -> Vec<bool> fails { rpcbin.Fault } {
+        if req.keys.is_empty() { fail db.engine.wrong_args("EXISTS") }
+        let all: Vec<bool> = []
+        for k in req.keys { all.push(db.engine.number(call(req.db, ["EXISTS", k.clone()])?) == 1) }
+        all
+    }
+    fn redis_key_type(req: RedisKeyReq) -> KeyType fails { rpcbin.Fault } {
+        match db.engine.text(call(req.db, ["TYPE", req.key.clone()])?) {
+            "string" => KeyType.String, "list" => KeyType.List, "set" => KeyType.Set, "hash" => KeyType.Hash, "zset" => KeyType.Zset, "stream" => KeyType.Stream, _ => KeyType.None,
+        }
+    }
+    fn redis_decrby(req: RedisDecrByReq) -> i64 fails { rpcbin.Fault } {
+        if req.decrement == std.i64.MIN { fail db.engine.refused("(error) ERR decrement would overflow") }
+        db.engine.number(call(req.db, ["INCRBY", req.key.clone(), "${0 - req.decrement}"])?)
+    }
+    fn redis_mset(req: RedisMSetReq) -> OkResult fails { rpcbin.Fault } {
+        if req.pairs.len() % 2 != 0 { fail db.engine.wrong_args("MSET") }
+        done(many(req.db, "MSET", req.pairs)?)
+    }
+    fn redis_mget(req: RedisMGetReq) -> MultiValuesResult fails { rpcbin.Fault } { MultiValuesResult { values: reply.json(many(req.db, "MGET", req.keys)?) } }
+    fn redis_scan(req: RedisScanReq) -> ScanResult fails { rpcbin.Fault } {
+        let words: Vec<str> = ["SCAN", if req.cursor == "" { "0" } else { req.cursor.clone() }, "COUNT", "${if req.count == 0 { 10 } else { req.count }}"]
+        if numbers.natural_of(words[1]) is .None { fail db.engine.refused("(error) ERR invalid cursor") }
+        if req.pattern != "" { words.push("MATCH"); words.push(req.pattern.clone()) }
+        let page = db.engine.items(call(req.db, words)?)
+        ScanResult { cursor: db.engine.text(page[0]), keys: db.engine.texts(page[1]) }
+    }
+    fn redis_ping(req: RedisPingReq) -> str fails { rpcbin.Fault } {
+        let _ = db.engine.index(req.db)?
+        db.engine.Engine.count()
+        if req.message == "" { "PONG" } else { "\"${req.message}\"" }
+    }
+    fn redis_hgetall(req: RedisKeyReq) -> HashAllResult fails { rpcbin.Fault } { HashAllResult { fields: db.engine.map_of(db.engine.items(call(req.db, ["HGETALL", req.key.clone()])?), 0) } }
+    fn redis_hmset(req: RedisHMSetReq) -> OkResult fails { rpcbin.Fault } {
+        if req.pairs.is_empty() || req.pairs.len() % 2 != 0 { fail db.engine.wrong_args("HMSET") }
+        done(call(req.db, db.engine.with_more(["HMSET", req.key.clone()], req.pairs))?)
+    }
+    fn redis_hmget(req: RedisHMGetReq) -> MultiValuesResult fails { rpcbin.Fault } {
+        if req.fields.is_empty() { fail db.engine.wrong_args("HMGET") }
+        MultiValuesResult { values: reply.json(call(req.db, db.engine.with_more(["HMGET", req.key.clone()], req.fields))?) }
+    }
+    fn redis_hkeys(req: RedisKeyReq) -> HashKeysResult fails { rpcbin.Fault } { HashKeysResult { keys: db.engine.texts(call(req.db, ["HKEYS", req.key.clone()])?) } }
+    fn redis_hvals(req: RedisKeyReq) -> ValuesResult fails { rpcbin.Fault } { ValuesResult { values: db.engine.texts(call(req.db, ["HVALS", req.key.clone()])?) } }
+    fn redis_lrange(req: RedisLRangeReq) -> ValuesResult fails { rpcbin.Fault } { ValuesResult { values: db.engine.texts(call(req.db, ["LRANGE", req.key.clone(), "${req.start}", "${req.stop}"])?) } }
+    fn redis_smembers(req: RedisKeyReq) -> MembersResult fails { rpcbin.Fault } { MembersResult { members: db.engine.texts(call(req.db, ["SMEMBERS", req.key.clone()])?) } }
+    fn redis_sunion(req: RedisSetCombineReq) -> MembersResult fails { rpcbin.Fault } { MembersResult { members: db.engine.texts(many(req.db, "SUNION", req.keys)?) } }
+    fn redis_sinter(req: RedisSetCombineReq) -> MembersResult fails { rpcbin.Fault } { MembersResult { members: db.engine.texts(many(req.db, "SINTER", req.keys)?) } }
+    fn redis_sdiff(req: RedisSetCombineReq) -> MembersResult fails { rpcbin.Fault } { MembersResult { members: db.engine.texts(many(req.db, "SDIFF", req.keys)?) } }
+    fn redis_zadd(req: RedisZAddReq) -> i64 fails { rpcbin.Fault } {
+        if req.members.is_empty() { fail db.engine.invalid("members must not be empty") }
+        let words: Vec<str> = ["ZADD", req.key.clone()]
+        for m in req.members {
+            if !std.f64.is_finite(m.score) { fail db.engine.invalid("score of member '${m.member}' must be a finite number") }
+            words.push(numbers.float_text(m.score))
+            words.push(m.member.clone())
+        }
+        db.engine.number(call(req.db, words)?)
+    }
+    fn redis_zrange(req: RedisZRangeReq) -> Vec<ZMember> fails { rpcbin.Fault } { members(call(req.db, ["ZRANGE", req.key.clone(), "${req.start}", "${req.stop}", "WITHSCORES"])?) }
+    fn redis_zrem(req: RedisZRemReq) -> i64 fails { rpcbin.Fault } {
+        if req.members.is_empty() { fail db.engine.invalid("members must not be empty") }
+        db.engine.number(call(req.db, db.engine.with_more(["ZREM", req.key.clone()], req.members))?)
+    }
+    fn redis_zscore(req: RedisZMemberReq) -> ZScore fails { rpcbin.Fault } { ZScore { score: db.engine.float(call(req.db, ["ZSCORE", req.key.clone(), req.member.clone()])?) } }
+    fn redis_dbsize(req: RedisDbReq) -> i64 fails { rpcbin.Fault } {
+        if !db.engine.Engine.numbers().contains(req.db.to_u64()) { return 0 }
+        db.engine.number(call(req.db, ["DBSIZE"])?)
+    }
+    fn redis_flushdb(req: RedisDbReq) -> OkResult fails { rpcbin.Fault } {
+        let _ = db.engine.index(req.db)?
+        db.engine.admin_only()?
+        done(call(req.db, ["FLUSHDB"])?)
+    }
+    fn stream_add(req: StreamAddReq) -> str fails { rpcbin.Fault } {
+        if req.fields.is_empty() { fail db.engine.wrong_args("XADD") }
+        let words: Vec<str> = ["XADD", req.key.clone(), (req.entry_id ?? "*").clone()]
+        for (k, v) in req.fields.entries() { words.push(k.clone()); words.push(v.clone()) }
+        db.engine.text(call(req.db, words)?)
+    }
+    fn stream_range(req: StreamRangeReq) -> StreamRangeResult fails { rpcbin.Fault } {
+        let words: Vec<str> = ["XRANGE", req.key.clone(), if req.start == "" { "-" } else { req.start.clone() }, if req.end == "" { "+" } else { req.end.clone() }]
+        if req.count > 0 { words.push("COUNT"); words.push("${req.count}") }
+        let entries: Vec<StreamEntry> = []
+        for e in db.engine.items(call(req.db, words)?) {
+            let parts = db.engine.items(e)
+            entries.push(StreamEntry { id: db.engine.text(parts[0]), fields: db.engine.map_of(db.engine.items(parts[1]), 0) })
+        }
+        StreamRangeResult { entries }
+    }
+    fn stream_info(req: RedisKeyReq) -> StreamInfoResult fails { rpcbin.Fault } { StreamInfoResult { info: reply.json(call(req.db, ["XINFO", "STREAM", req.key.clone()])?) } }
+    fn stream_delete(req: StreamDeleteReq) -> i64 fails { rpcbin.Fault } {
+        if req.ids.is_empty() { fail db.engine.invalid("ids must not be empty") }
+        for id in req.ids { if datatypes.stream_id(id) is .None { fail db.engine.refused("(error) ERR Invalid stream ID specified as stream command argument: '$id'") } }
+        db.engine.number(call(req.db, db.engine.with_more(["XDEL", req.key.clone()], req.ids))?)
+    }
+    fn redis_del(req: RedisKeyReq) -> i64 fails { rpcbin.Fault } { db.engine.number(call(req.db, ["DEL", req.key.clone()])?) }
+    fn redis_ttl(req: RedisKeyReq) -> i64 fails { rpcbin.Fault } { db.engine.number(call(req.db, ["TTL", req.key.clone()])?) }
+    fn redis_incr(req: RedisKeyReq) -> i64 fails { rpcbin.Fault } { db.engine.number(call(req.db, ["INCR", req.key.clone()])?) }
+    fn redis_decr(req: RedisKeyReq) -> i64 fails { rpcbin.Fault } { db.engine.number(call(req.db, ["DECR", req.key.clone()])?) }
+    fn redis_incrby(req: RedisIncrByReq) -> i64 fails { rpcbin.Fault } { db.engine.number(call(req.db, ["INCRBY", req.key.clone(), "${req.increment}"])?) }
+    fn redis_append(req: RedisSetReq) -> i64 fails { rpcbin.Fault } { db.engine.number(call(req.db, ["APPEND", req.key.clone(), req.value.clone()])?) }
+    fn redis_strlen(req: RedisKeyReq) -> i64 fails { rpcbin.Fault } { db.engine.number(call(req.db, ["STRLEN", req.key.clone()])?) }
+    fn redis_hset(req: RedisHSetReq) -> i64 fails { rpcbin.Fault } { db.engine.number(call(req.db, ["HSET", req.key.clone(), req.field.clone(), req.value.clone()])?) }
+    fn redis_hdel(req: RedisHFieldReq) -> i64 fails { rpcbin.Fault } { db.engine.number(call(req.db, ["HDEL", req.key.clone(), req.field.clone()])?) }
+    fn redis_hlen(req: RedisKeyReq) -> i64 fails { rpcbin.Fault } { db.engine.number(call(req.db, ["HLEN", req.key.clone()])?) }
+    fn redis_hincrby(req: RedisHIncrByReq) -> i64 fails { rpcbin.Fault } { db.engine.number(call(req.db, ["HINCRBY", req.key.clone(), req.field.clone(), "${req.increment}"])?) }
+    fn redis_lpush(req: RedisListPushReq) -> i64 fails { rpcbin.Fault } { db.engine.number(call(req.db, ["LPUSH", req.key.clone(), req.value.clone()])?) }
+    fn redis_rpush(req: RedisListPushReq) -> i64 fails { rpcbin.Fault } { db.engine.number(call(req.db, ["RPUSH", req.key.clone(), req.value.clone()])?) }
+    fn redis_llen(req: RedisKeyReq) -> i64 fails { rpcbin.Fault } { db.engine.number(call(req.db, ["LLEN", req.key.clone()])?) }
+    fn redis_lrem(req: RedisLRemReq) -> i64 fails { rpcbin.Fault } { db.engine.number(call(req.db, ["LREM", req.key.clone(), "${req.count}", req.value.clone()])?) }
+    fn redis_sadd(req: RedisSetMemberReq) -> i64 fails { rpcbin.Fault } { db.engine.number(call(req.db, ["SADD", req.key.clone(), req.member.clone()])?) }
+    fn redis_srem(req: RedisSetMemberReq) -> i64 fails { rpcbin.Fault } { db.engine.number(call(req.db, ["SREM", req.key.clone(), req.member.clone()])?) }
+    fn redis_scard(req: RedisKeyReq) -> i64 fails { rpcbin.Fault } { db.engine.number(call(req.db, ["SCARD", req.key.clone()])?) }
+    fn redis_zcard(req: RedisKeyReq) -> i64 fails { rpcbin.Fault } { db.engine.number(call(req.db, ["ZCARD", req.key.clone()])?) }
+    fn stream_len(req: RedisKeyReq) -> i64 fails { rpcbin.Fault } { db.engine.number(call(req.db, ["XLEN", req.key.clone()])?) }
+    fn stream_trim(req: StreamTrimReq) -> i64 fails { rpcbin.Fault } { db.engine.number(call(req.db, ["XTRIM", req.key.clone(), "MAXLEN", "${req.maxlen}"])?) }
+    fn redis_expire(req: RedisExpireReq) -> bool fails { rpcbin.Fault } { db.engine.number(call(req.db, ["EXPIRE", req.key.clone(), "${req.seconds}"])?) == 1 }
+    fn redis_setnx(req: RedisSetReq) -> bool fails { rpcbin.Fault } { db.engine.number(call(req.db, ["SETNX", req.key.clone(), req.value.clone()])?) == 1 }
+    fn redis_hexists(req: RedisHFieldReq) -> bool fails { rpcbin.Fault } { db.engine.number(call(req.db, ["HEXISTS", req.key.clone(), req.field.clone()])?) == 1 }
+    fn redis_sismember(req: RedisSetMemberReq) -> bool fails { rpcbin.Fault } { db.engine.number(call(req.db, ["SISMEMBER", req.key.clone(), req.member.clone()])?) == 1 }
+    fn redis_getrange(req: RedisGetRangeReq) -> str fails { rpcbin.Fault } { db.engine.text(call(req.db, ["GETRANGE", req.key.clone(), "${req.start}", "${req.end}"])?) }
+    fn redis_hget(req: RedisHFieldReq) -> str fails { rpcbin.Fault } { db.engine.text(call(req.db, ["HGET", req.key.clone(), req.field.clone()])?) }
+    fn redis_lpop(req: RedisKeyReq) -> str fails { rpcbin.Fault } { db.engine.text(call(req.db, ["LPOP", req.key.clone()])?) }
+    fn redis_rpop(req: RedisKeyReq) -> str fails { rpcbin.Fault } { db.engine.text(call(req.db, ["RPOP", req.key.clone()])?) }
+    fn redis_lindex(req: RedisLIndexReq) -> str fails { rpcbin.Fault } { db.engine.text(call(req.db, ["LINDEX", req.key.clone(), "${req.index}"])?) }
+    fn redis_spop(req: RedisKeyReq) -> str fails { rpcbin.Fault } { db.engine.text(call(req.db, ["SPOP", req.key.clone()])?) }
+    fn redis_set(req: RedisSetReq) -> OkResult fails { rpcbin.Fault } { done(call(req.db, ["SET", req.key.clone(), req.value.clone()])?) }
+    fn redis_lset(req: RedisLSetReq) -> OkResult fails { rpcbin.Fault } { done(call(req.db, ["LSET", req.key.clone(), "${req.index}", req.value.clone()])?) }
+}

@@ -1,0 +1,274 @@
+/// All databases of the service, each opened when it is first asked for and closed when nobody asks any more.
+///
+/// ```text
+/// <dir>/db0, <dir>/db1, ..
+/// ```
+///
+/// Who works on a database holds a share of it, so that it does not close under them.
+namespace database
+
+/// Numbers go from 0 to this, less one. Number 0 is there always, and cannot be deleted.
+pub const MOST: u64 = 1000
+
+priv linear struct Slot { priv open: Vec<std.sync.Shared<Database>>, priv used: u64 }
+
+pub struct Databases {
+    priv dir: str
+    priv options: space.Options
+    priv version: str
+    priv pid: u64
+    priv seed: u64
+    priv started: u64
+    priv slots: Vec<std.sync.Mutex<Slot>>
+    priv commands: std.sync.Atomic<u64>
+    priv stop: std.sync.Atomic<bool>
+}
+
+/// The number is not one of a database.
+pub struct NoSuchNumber { pub db: u64 }
+
+pub fn Databases.new(dir: str, options: space.Options, version: str, pid: u64, seed: u64, now: u64) -> Databases {
+    let slots: Vec<std.sync.Mutex<Slot>> = std.Vec.new_linear()
+    for _ in 0..MOST { slots.push_linear(std.sync.Mutex.new(Slot { open: std.Vec.new_linear(), used: 0 })) }
+    Databases { dir: dir.clone(), options, version: version.clone(), pid, seed, started: now, slots: move slots, commands: std.sync.Atomic.new(0u64), stop: std.sync.Atomic.new(false) }
+}
+
+pub fn Databases.dir(a: Databases) -> str { a.dir.clone() }
+pub fn Databases.version(a: Databases) -> str { a.version.clone() }
+pub fn Databases.folder(a: Databases, db: u64) -> str { "${a.dir}/db$db" }
+
+/// Closes all of them, and puts all on the disk. The first fault comes out, after all were tried.
+pub fn Databases.close(move a: Databases) needs { std.sys.Fs } fails { space.Broken } {
+    let Databases { slots, .. } = move a
+    let fault = ""
+    for m in move slots {
+        let Slot { open, .. } = std.sync.Mutex.into_inner(move m)
+        for s in move open {
+            match std.sync.Shared.try_unwrap(move s) {
+                .Ok(d) => Database.close(move d) catch { e => fault = e.text.clone() },
+                // Somebody still works on it: the last one closes.
+                .Err(s) => give_back(move s),
+            }
+        }
+    }
+    if fault != "" { fail space.Broken { text: fault } }
+}
+
+pub fn Databases.close_quiet(move a: Databases) needs { std.sys.Fs } { Databases.close(move a) catch { _ => () } }
+
+priv fn give_back(move s: std.sync.Shared<Database>) needs { std.sys.Fs } {
+    std.sync.Shared.release_with(move s, { move d => Database.close_quiet(move d) })
+}
+
+/// A share of database `db`, opened if need be. Give it back.
+priv fn Databases.take(a: Databases, db: u64, now: u64) -> std.sync.Shared<Database> needs { std.sys.Fs } fails { space.Broken, NoSuchNumber } {
+    if db >= MOST { fail NoSuchNumber { db } }
+    let all = a.slots.view_linear()
+    all[db].with { mut s =>
+        s.used = now
+        if s.open.is_empty_linear() { s.open.push_linear(std.sync.Shared.new(Database.open(a.folder(db), a.options, a.seed.wrapping_add(db))?)) }
+        std.sync.Shared.share(s.open.view_linear()[0])
+    }
+}
+
+/// The databases that are open now.
+pub fn Databases.open_ones(a: Databases) -> Vec<u64> {
+    let all = a.slots.view_linear()
+    [i for i in 0..MOST if all[i].with { mut s => !s.open.is_empty_linear() }]
+}
+
+/// Every database there is, on the disk or open, in order.
+pub fn Databases.numbers(a: Databases) -> Vec<u64> needs { std.sys.Fs } {
+    let all: Set<u64> = [0]
+    for i in a.open_ones() { let _ = all.insert(i) }
+    if (try std.sys.Fs.list(a.dir)) is .Ok(found) {
+        for e in found {
+            if e.kind is .Dir && e.name.starts_with("db") {
+                let n: Option<u64> = try std.num.parse_u64(e.name[2..])
+                if n is .Some(n) { if n < MOST { let _ = all.insert(n) } }
+            }
+        }
+    }
+    let sorted = all.items()
+    sorted.sort()
+    sorted
+}
+
+pub fn Databases.has(a: Databases, db: u64) -> bool needs { std.sys.Fs } { a.numbers().contains(db) }
+
+/// Makes the database when it is not there. None: the first number from 1 on that is free.
+pub fn Databases.create(a: Databases, db: Option<u64>, now: u64) -> u64 needs { std.sys.Fs } fails { space.Broken, NoSuchNumber } {
+    let n = db ?? 1
+    if db is .None { let taken = a.numbers(); while n < MOST && taken.contains(n) { n += 1 } }
+    give_back(a.take(n, now)?)
+    n
+}
+
+/// Deletes a database with its files. It waits for those who work on it.
+pub fn Databases.delete(a: Databases, db: u64) needs { std.sys.Fs, std.tasks.Tasks } fails { space.Broken, NoSuchNumber } {
+    if db == 0 || db >= MOST { fail NoSuchNumber { db } }
+    let all = a.slots.view_linear()
+    let done = false
+    while !done {
+        done = all[db].with { mut s => a.delete_free(mut s, db)? }
+        if !done { let _ = try std.tasks.sleep(std.time.millis(2)) }
+    }
+}
+
+priv fn Databases.delete_free(a: Databases, mut s: Slot, db: u64) -> bool needs { std.sys.Fs } fails { space.Broken } {
+    if (try s.open.pop_linear()) is .Ok(share) {
+        match std.sync.Shared.try_unwrap(move share) {
+            .Ok(d) => Database.close_quiet(move d),
+            .Err(share) => { s.open.push_linear(move share); return false },
+        }
+    }
+    let dir = a.folder(db)
+    if std.sys.Fs.exists(dir) ?? false { std.sys.Fs.remove_tree(dir) catch { e => fail trouble(e, dir) } }
+    true
+}
+
+/// Closes the databases that nobody used since `before`; number 0 stays. How many were closed.
+pub fn Databases.close_idle(a: Databases, before: u64) -> u64 needs { std.sys.Fs } {
+    let all = a.slots.view_linear()
+    let n: u64 = 0
+    for i in 1..MOST {
+        n += all[i].with { mut s =>
+            if s.open.is_empty_linear() || s.used >= before { return 0 }
+            let share = s.open.pop_linear() catch { _ => return 0 }
+            match std.sync.Shared.try_unwrap(move share) {
+                .Ok(d) => { Database.close_quiet(move d); 1 },
+                .Err(share) => { s.open.push_linear(move share); 0 },
+            }
+        }
+    }
+    n
+}
+
+// ---- work
+
+/// Counts a call that was not a command, for INFO.
+pub fn Databases.count(a: Databases) { let _ = a.commands.fetch_add(1, .Relaxed) }
+
+pub fn Databases.seconds(a: Databases, now: u64) -> u64 { if now > a.started { (now - a.started) / 1000 } else { 0 } }
+
+/// Runs one command on database `db`. A command that does not exist is an error, as every fault is.
+pub fn Databases.run(a: Databases, db: u64, words: Vec<Vec<u8>>, now: u64) -> reply.Reply needs { std.sys.Fs, std.tasks.Tasks } {
+    a.count()
+    if words.is_empty() { return reply.error("ERR empty command") }
+    let said = std.bytes.to_str(words[0].view_of()) catch { _ => return reply.error("ERR invalid command") }
+    let name = said.upper()
+    if talk(name, words) is .Some(r) { return r }
+    let share = a.take(db, now) catch {
+        NoSuchNumber { .. } => return reply.error("ERR DB index is out of range"),
+        space.Broken { text } => return reply.Reply.Failure { text: "ERR $text" },
+    }
+    let r = std.sync.Shared.with(share, { d => d.run(words, now) })
+    if r is .None { r = a.about(name, db, words, std.sync.Shared.with(share, { d => size_of(d, now) }), now) }
+    give_back(move share)
+    r ?? reply.error("ERR unknown command '$name'")
+}
+
+priv fn size_of(d: Database, now: u64) -> u64 needs { std.sys.Fs, std.tasks.Tasks } {
+    match d.run([std.bytes.of_str("DBSIZE")], now) { .Some(.Int { n }) => n.to_u64(), _ => 0 }
+}
+
+priv fn Databases.about(a: Databases, name: str, db: u64, words: Vec<Vec<u8>>, keys: u64, now: u64) -> Option<reply.Reply> needs { std.sys.Fs } {
+    match name {
+        "INFO" => .Some(reply.text(info_text(text_of(words, 1), Facts {
+            version: a.version.clone(), dir: a.dir.clone(), seconds: a.seconds(now), open: a.open_ones().len(),
+            commands: a.commands.load(.Relaxed), db, keys, pid: a.pid,
+        }))),
+        "MEMORY" => .Some(memory(words, a.dir, a.open_ones().len())),
+        "SHUTDOWN" => { a.ask_stop(); .Some(reply.ok()) },
+        _ => .None,
+    }
+}
+
+/// SHUTDOWN: the service looks at this and stops itself.
+pub fn Databases.ask_stop(a: Databases) { a.stop.store(true, .Release) }
+pub fn Databases.wants_stop(a: Databases) -> bool { a.stop.load(.Acquire) }
+
+// The calls that carry vectors, as numbers and not as the text of a command.
+
+/// Why a call did not work. `own`: the service failed; not own: it refused what was asked.
+pub struct Fault { pub line: str, pub own: bool }
+
+pub enum VectorAsk {
+    Add { items: Vec<vectors.Item> },
+    Get { id: u32 },
+    Search { vector: Vec<f32>, most: u64 },
+    SearchById { id: u32, most: u64 },
+}
+
+pub enum VectorAnswer { Done, Vector { vector: Option<Vec<f32>> }, Hits { hits: Vec<vectors.Hit> }, No { fault: Fault } }
+
+priv fn refusal(text: str) -> Fault { Fault { line: "ERR $text", own: false } }
+priv fn broken(text: str) -> Fault { Fault { line: "ERR database error: $text", own: true } }
+
+/// One call on the index `name` of database `db`.
+pub fn Databases.on_vectors(a: Databases, db: u64, name: str, ask: VectorAsk, now: u64) -> VectorAnswer needs { std.sys.Fs } {
+    a.count()
+    let share = a.take(db, now) catch {
+        NoSuchNumber { .. } => return VectorAnswer.No { fault: refusal("DB index is out of range") },
+        space.Broken { text } => return VectorAnswer.No { fault: broken(text) },
+    }
+    let r = std.sync.Shared.with(share, { d => answer(d.vectors, name, ask, now) })
+    give_back(move share)
+    r
+}
+
+priv fn answer(v: vectors.Vectors, name: str, ask: VectorAsk, now: u64) -> VectorAnswer needs { std.sys.Fs } {
+    try {
+        match ask {
+            .Add { items } => { v.add(name, items, now)?; VectorAnswer.Done },
+            .Get { id } => VectorAnswer.Vector { vector: v.get(name, id)? },
+            .Search { vector, most } => VectorAnswer.Hits { hits: v.search(name, vector, most)? },
+            .SearchById { id, most } => VectorAnswer.Hits { hits: v.search_by_id(name, id, most)? },
+        }
+    } catch {
+        space.Broken { text } => VectorAnswer.No { fault: broken(text) },
+        vectors.Refused { text } => VectorAnswer.No { fault: refusal(text) },
+        vectors.NotBuilt { .. } => VectorAnswer.No { fault: refusal("index '$name' ${vectors.NOT_BUILT}") },
+    }
+}
+
+// ---- upkeep
+
+/// Does `work` with every open database, one after the other.
+priv fn Databases.each(a: Databases, work: (u64, Database) -> Result<(), space.Broken>) needs { std.sys.Fs } fails { space.Broken } {
+    let all = a.slots.view_linear()
+    for i in 0..MOST {
+        let share: Option<std.sync.Shared<Database>> = all[i].with { mut s =>
+            if s.open.is_empty_linear() { Option.None } else { Option.Some(std.sync.Shared.share(s.open.view_linear()[0])) }
+        }
+        match move share {
+            .None => (),
+            .Some(share) => {
+                let r: Result<(), space.Broken> = std.sync.Shared.with(share, { d => work(i, d) })
+                give_back(move share)
+                r?
+            },
+        }
+    }
+}
+
+/// To the disk with what has waited its time.
+pub fn Databases.flush(a: Databases, now: u64) needs { std.sys.Fs } fails { space.Broken } { a.each({ _, d => try d.flush(now) })? }
+
+/// Throws away the keys whose time is over, 500 at a time so that commands come in between. How many went.
+pub fn Databases.sweep(a: Databases, now: u64) -> u64 needs { std.sys.Fs } fails { space.Broken } {
+    let n: u64 = 0
+    a.each({ _, d => try {
+        let some: u64 = 500
+        while some == 500 { some = d.sweep(500, now)?; n += some }
+        Result<(), space.Broken>.Ok { value: () }
+    } catch { e => Result<(), space.Broken>.Err { error: e } } })?
+    n
+}
+
+/// The first database whose store failed in a way that only a new start repairs.
+pub fn Databases.broken(a: Databases) -> Option<u64> needs { std.sys.Fs } {
+    let found: Option<u64> = .None
+    a.each({ i, d => if d.is_broken() { found = .Some(i) }; .Ok(()) }) catch { _ => () }
+    found
+}

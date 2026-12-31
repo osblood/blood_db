@@ -1,0 +1,13 @@
+# hero_db.system — server admin result types
+
+# ok=engine answers; degraded=engine check failed
+HealthStatus = "ok" | "degraded"
+
+# liveness and size snapshot of the server
+ServerHealth = {
+  status:            HealthStatus
+  version:           str
+  uptime_secs:       u64 # seconds since server start
+  open_databases:    u32 # databases currently opened
+  used_memory_bytes: u64 # process memory in bytes
+}

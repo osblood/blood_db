@@ -1,0 +1,38 @@
+# hero_db.system — benchmark result types
+
+# timing of a command batch
+BatchResult = {
+  total_ms: u64 # wall time of the batch in ms
+  count:    u64 # commands executed
+  errors:   u32 # commands that returned an error
+}
+
+# timing of a command batch with per-command latency
+BatchLatencyResult = {
+  total_us:     u64
+  count:        u64
+  errors:       u32
+  latencies_us: [u64] # in command order
+}
+
+# throughput of one benchmark phase
+PerfPhaseResult = {
+  ops:     u64
+  ms:      f64
+  ops_sec: f64
+  errors:  u32
+}
+
+# benchmark phases
+PerfPhases = {
+  mset: PerfPhaseResult
+  mget: PerfPhaseResult
+}
+
+# totals of the built-in MSET/MGET benchmark
+BatchNativeResult = {
+  results:       PerfPhases
+  total_ops:     u64
+  total_ms:      f64
+  total_ops_sec: f64
+}

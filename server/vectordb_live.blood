@@ -1,0 +1,92 @@
+/// Vectors, and what lies near to one.
+namespace db.vectordb
+
+priv fn call(n: u32, words: Vec<str>) -> reply.Reply needs { db.engine.Engine } fails { rpcbin.Fault } { db.engine.ask(n, words)? }
+priv fn done(r: reply.Reply) -> OkResult { let _ = r; OkResult { result: "OK" } }
+
+priv fn on(n: u32, name: str, ask: database.VectorAsk) -> database.VectorAnswer needs { db.engine.Engine } fails { rpcbin.Fault } {
+    let a = db.engine.Engine.on_vectors(db.engine.index(n)?, name, ask)
+    if a is .No { fault } { fail if fault.own { db.engine.failed("(error) ${fault.line}") } else { db.engine.refused("(error) ${fault.line}") } }
+    a
+}
+
+/// JSON and the wire have numbers of eight bytes, the index of four.
+priv fn narrow(v: Vec<f64>, field: str) -> Vec<f32> fails { rpcbin.Fault } {
+    for x in v { if !std.f64.is_finite(x) { fail db.engine.refused("(error) ERR invalid $field JSON: a vector takes finite numbers only") } }
+    [x.to_f32() for x in v]
+}
+
+/// The number that a person sees: 0.1 and not 0.10000000149.
+priv fn wide(x: f32) -> f64 { numbers.score_of(numbers.float32_text(x)) ?? 0.0 }
+
+priv fn hits(a: database.VectorAnswer) -> VectorSearchResponse {
+    match a { .Hits { hits } => VectorSearchResponse { results: [VectorSearchResult { id: h.id, distance: wide(h.distance) } for h in hits] }, _ => VectorSearchResponse {} }
+}
+
+priv fn most(k: u32) -> u64 fails { rpcbin.Fault } {
+    if k == 0 { fail db.engine.refused("(error) ERR k must be a positive integer") }
+    k.to_u64()
+}
+
+pub layer VectordbApi.Live: VectordbApi needs { db.engine.Engine, rpcbin.Caller } {
+    fn vector_create(req: VectorCreateReq) -> OkResult fails { rpcbin.Fault } {
+        let metric = match req.metric { .Cosine => "cosine", .Euclidean => "euclidean", .Manhattan => "manhattan" }
+        let words: Vec<str> = ["VECTOR.CREATE", req.name.clone(), "${req.dimensions}", "METRIC", metric]
+        if req.ef_construction > 0 { words.push("EF_CONSTRUCTION"); words.push("${req.ef_construction}") }
+        if req.ef_search > 0 { words.push("EF_SEARCH"); words.push("${req.ef_search}") }
+        done(call(req.db, words)?)
+    }
+    fn vector_add(req: VectorAddReq) -> OkResult fails { rpcbin.Fault } {
+        let _ = on(req.db, req.name, database.VectorAsk.Add { items: [vectors.Item { id: req.id, vector: narrow(req.vector, "vector")? }] })?
+        OkResult { result: "OK" }
+    }
+    fn vector_add_multi(req: VectorAddMultiReq) -> i64 fails { rpcbin.Fault } {
+        let items: Vec<vectors.Item> = []
+        for i in req.items { items.push(vectors.Item { id: i.id, vector: narrow(i.vector, "items")? }) }
+        let _ = on(req.db, req.name, database.VectorAsk.Add { items })?
+        req.items.len().to_i64()
+    }
+    fn vector_get(req: VectorIdReq) -> VectorData fails { rpcbin.Fault } {
+        match on(req.db, req.name, database.VectorAsk.Get { id: req.id })? {
+            .Vector { vector: .Some(v) } => VectorData { id: req.id, vector: [wide(x) for x in v] },
+            _ => VectorData { id: req.id },
+        }
+    }
+    fn vector_del(req: VectorIdReq) -> i64 fails { rpcbin.Fault } {
+        let _ = db.engine.index(req.db)?
+        db.engine.admin_only()?
+        db.engine.number(call(req.db, ["VECTOR.DEL", req.name.clone(), "${req.id}"])?)
+    }
+    fn vector_search(req: VectorSearchReq) -> VectorSearchResponse fails { rpcbin.Fault } {
+        hits(on(req.db, req.name, database.VectorAsk.Search { vector: narrow(req.vector, "vector")?, most: most(req.k)? })?)
+    }
+    fn vector_search_by_id(req: VectorSearchByIdReq) -> VectorSearchResponse fails { rpcbin.Fault } { hits(on(req.db, req.name, database.VectorAsk.SearchById { id: req.id, most: most(req.k)? })?) }
+    fn vector_build(req: VectorNameReq) -> OkResult fails { rpcbin.Fault } { done(call(req.db, ["VECTOR.BUILD", req.name.clone()])?) }
+    fn vector_info(req: VectorNameReq) -> str fails { rpcbin.Fault } {
+        let all = db.engine.items(call(req.db, ["VECTOR.INFO", req.name.clone()])?)
+        "{${std.text.join(["${reply.json(all[2 * i])}:${reply.json(all[2 * i + 1])}" for i in 0..all.len() / 2], ",")}}"
+    }
+    fn vector_list(req: VectorDbReq) -> VectorListResult fails { rpcbin.Fault } {
+        let names = db.engine.texts(call(req.db, ["VECTOR.LIST"])?)
+        let details: Vec<VectorIndexInfo> = []
+        for n in names {
+            // An index that went away since then stays in the list, with nothing in it.
+            let m = db.engine.map_of(db.engine.items(db.engine.Engine.run(req.db.to_u64(), [std.bytes.of_str("VECTOR.INFO"), std.bytes.of_str(n)])), 0)
+            let size = numbers.natural_of(m.get_cloned("n_items") ?? "") ?? 0
+            details.push(VectorIndexInfo { name: n.clone(), dimensions: (numbers.natural_of(m.get_cloned("dimensions") ?? "") ?? 0).to_u32(), metric: m.get_cloned("metric") ?? "", size })
+        }
+        VectorListResult { indexes: names, details }
+    }
+    fn vector_drop(req: VectorNameReq) -> i64 fails { rpcbin.Fault } {
+        let _ = db.engine.index(req.db)?
+        db.engine.admin_only()?
+        db.engine.number(call(req.db, ["VECTOR.DROP", req.name.clone()])?)
+    }
+    fn vector_clear(req: VectorNameReq) -> OkResult fails { rpcbin.Fault } {
+        let _ = db.engine.index(req.db)?
+        db.engine.admin_only()?
+        done(call(req.db, ["VECTOR.CLEAR", req.name.clone()])?)
+    }
+    fn vector_exists(req: VectorIdReq) -> bool fails { rpcbin.Fault } { db.engine.number(call(req.db, ["VECTOR.EXISTS", req.name.clone(), "${req.id}"])?) == 1 }
+    fn vector_len(req: VectorNameReq) -> i64 fails { rpcbin.Fault } { db.engine.number(call(req.db, ["VECTOR.LEN", req.name.clone()])?) }
+}

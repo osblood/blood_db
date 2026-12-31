@@ -1,0 +1,117 @@
+O:
+format  = "hero.intent/1"
+level   = "domain"
+module  = "hero_db"
+domain  = "ontologydb"
+summary = "hero_db ONTOLOGY domain — load, select, inspect, and define the graph schema"
+source_hash = "sha256:fdd07509a1c6a396154f6376f263d4a6f7bea6931eca8ce7b8fcdde5b3a67a7d"
+
+purposes = [
+  "load the ontology into the hero_db database",
+  "switch the active ontology to the customer schema",
+  "delete the old ontology from this database",
+  "create a new ontology with the node and edge types I listed",
+  "how do I see which ontologies are stored in this database",
+  "can I make the database reject writes that break the ontology",
+  "which ontology is currently active in this database",
+  "my graph writes keep failing because the ontology is too strict",
+  "the ontology I loaded disappeared after I restarted the server",
+  "the concepts in my ontology are not showing up when I inspect it",
+  "I want the built-in ontology loaded so I can start modelling",
+  "turn on strict checking so the ontology blocks invalid edges",
+  "what concept and edge types can the ontology hold",
+  "hand the database an ontology that describes my data model",
+  "load default ontology, db 1",
+  "enable strict ontology checks on database 4",
+  "swap in the ecommerce ontology on database 3",
+  "remove the ontology called legacy schema",
+  "CI job loads the default ontology before running the schema tests",
+  "script switches the active ontology to the one named in the config",
+]
+
+[[method]]
+name    = "ontology_load"
+summary = "Store a full ontology document (concepts, edges, relationships) as the graph schema"
+purposes = [
+  "load this full ontology document into database 2",
+  "how do I load a whole ontology with concepts, edges and relationships at once",
+  "my ontology import only brought in the concepts and dropped the edges",
+  "I want my complete ontology definition stored in the database",
+  "push the ontology file I wrote into db 4",
+]
+
+[[method]]
+name    = "ontology_load_default"
+summary = "Built-in ontology"
+purposes = [
+  "load the built-in ontology into this database",
+  "is there a ready-made ontology I can load without writing one",
+  "nothing is loaded so I have no default schema to work from",
+  "I want a starting schema without defining concepts myself",
+  "does this database come with a starter ontology already",
+]
+
+[[method]]
+name    = "ontology_use"
+summary = "Set active"
+purposes = [
+  "make the customer ontology the active one",
+  "point the database at the billing ontology for this session",
+  "switch the active ontology to the support schema on db 2",
+  "I want the ecommerce schema to be the one in effect",
+  "script sets the active ontology to orders on db 3",
+]
+
+[[method]]
+name    = "ontology_get"
+summary = "Read an ontology document; empty name = the active one"
+purposes = [
+  "show me the full definition of the active ontology",
+  "what concepts and relationships does this ontology contain",
+  "check the version and description of the customers ontology",
+  "give me the ontology currently in use",
+]
+
+[[method]]
+name    = "ontology_list"
+summary = "Names of stored ontologies"
+purposes = [
+  "list every ontology stored in this database",
+  "enumerate the ontology names present in database 2",
+  "I have no idea what schemas are sitting in this database",
+  "show every ontology name registered in database 5",
+  "script prints the ontology names in db 1",
+]
+
+[[method]]
+name    = "ontology_delete"
+summary = "Delete a stored ontology by name"
+purposes = [
+  "delete the ontology named orders",
+  "how do I remove an ontology I no longer need",
+  "an old ontology is still listed and keeps getting in the way",
+  "I want that abandoned schema gone from the database",
+  "CI cleanup deletes the test ontology from db 5",
+]
+
+[[method]]
+name    = "ontology_strict"
+summary = "Toggle strict enforcement"
+purposes = [
+  "turn on strict enforcement for this database",
+  "can I make the database reject writes that violate the ontology",
+  "bad relationships are being accepted even though they break the schema",
+  "I want invalid graph writes blocked by the schema",
+  "CI enables strict mode on db 2 before the validation tests",
+]
+
+[[method]]
+name    = "ontology_create"
+summary = "From flat type lists"
+purposes = [
+  "create an ontology from my list of node and edge types",
+  "how do I build a quick ontology without writing a full document",
+  "I only have type names and no way to turn them into a schema",
+  "assemble an ontology out of the node and edge names I have",
+  "script creates the inventory ontology from the type list in db 3",
+]

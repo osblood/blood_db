@@ -1,0 +1,44 @@
+/// Which types of nodes and edges a graph may have.
+namespace db.ontologydb
+
+priv fn call(n: u32, words: Vec<str>) -> reply.Reply needs { db.engine.Engine } fails { rpcbin.Fault } { db.engine.ask(n, words)? }
+priv fn done(r: reply.Reply) -> OkResult { let _ = r; OkResult { result: "OK" } }
+
+priv fn load(n: u32, doc: OntologyDoc) -> str needs { db.engine.Engine } fails { rpcbin.Fault } {
+    db.engine.text(call(n, ["GRAPH.ONTOLOGY.LOAD", std.json.encode(doc)])?)
+}
+
+pub layer OntologydbApi.Live: OntologydbApi needs { db.engine.Engine, rpcbin.Caller } {
+    fn ontology_load(req: OntologyLoadReq) -> OntologyLoadResult fails { rpcbin.Fault } { OntologyLoadResult { result: load(req.db, req.ontology)? } }
+    fn ontology_load_default(req: OntologyNameReq) -> OntologyLoadResult fails { rpcbin.Fault } {
+        OntologyLoadResult { result: db.engine.text(call(req.db, ["GRAPH.ONTOLOGY.LOADDEFAULT", req.name.clone()])?) }
+    }
+    fn ontology_use(req: OntologyNameReq) -> OkResult fails { rpcbin.Fault } { done(call(req.db, ["GRAPH.ONTOLOGY.USE", req.name.clone()])?) }
+    fn ontology_get(req: OntologyGetReq) -> OntologyDoc fails { rpcbin.Fault } {
+        let json = db.engine.text(call(req.db, ["GRAPH.ONTOLOGY.GET", req.name.clone()])?)
+        let o = graph_store.read_ontology(json) catch { e => fail db.engine.failed("failed to decode ontology: ${e.line}") }
+        OntologyDoc {
+            metadata: OntologyMetadata { name: o.metadata.name.clone(), version: o.metadata.version, description: o.metadata.description.clone() },
+            concepts: [OntologyConcept { id: c.id.clone(), name: c.name.clone(), description: c.description.clone(), aliases: c.aliases.clone(), examples: c.examples.clone() } for c in o.concepts],
+            edges: [OntologyEdge { id: e.id.clone(), name: e.name.clone(), description: e.description.clone(), directional: e.directional, inverse: (e.inverse ?? "").clone() } for e in o.edges],
+            relationships: [OntologyRelationship { source_concept: r.source_concept.clone(), edge: r.edge.clone(), target_concept: r.target_concept.clone(), description: r.description.clone(), cardinality: r.cardinality.clone() } for r in o.relationships],
+        }
+    }
+    fn ontology_list(req: OntologyDbReq) -> OntologyListResult fails { rpcbin.Fault } { OntologyListResult { ontologies: db.engine.texts(call(req.db, ["GRAPH.ONTOLOGY.LIST"])?) } }
+    fn ontology_delete(req: OntologyNameReq) -> OkResult fails { rpcbin.Fault } {
+        let _ = db.engine.index(req.db)?
+        db.engine.admin_only()?
+        done(call(req.db, ["GRAPH.ONTOLOGY.DELETE", req.name.clone()])?)
+    }
+    fn ontology_strict(req: OntologyStrictReq) -> OkResult fails { rpcbin.Fault } { done(call(req.db, ["GRAPH.ONTOLOGY.STRICT", if req.enabled { "ON" } else { "OFF" }])?) }
+    fn ontology_create(req: OntologyCreateReq) -> OntologyCreateResult fails { rpcbin.Fault } {
+        let name = if req.name == "" { "custom" } else { req.name.clone() }
+        let doc = OntologyDoc {
+            metadata: OntologyMetadata { name: name.clone(), version: 1 },
+            concepts: [OntologyConcept { id: t.clone(), name: t.clone() } for t in req.node_types],
+            edges: [OntologyEdge { id: t.clone(), name: t.clone(), directional: true } for t in req.edge_types],
+            relationships: req.relationships.clone(),
+        }
+        OntologyCreateResult { result: load(req.db, doc)?, name }
+    }
+}

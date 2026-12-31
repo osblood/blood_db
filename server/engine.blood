@@ -1,0 +1,127 @@
+/// The databases, as the methods see them: every method becomes a command, and its answer a result. Only what carries
+/// vectors goes as numbers.
+namespace db.engine
+
+pub shareable service Engine {
+    /// Runs one command on database `db`.
+    fn run(db: u64, words: Vec<Vec<u8>>) -> reply.Reply
+    fn on_vectors(db: u64, name: str, ask: database.VectorAsk) -> database.VectorAnswer
+    /// None: the first number that is free.
+    fn create(db: Option<u64>) -> u64 fails { rpcbin.Fault }
+    fn delete(db: u64) fails { rpcbin.Fault }
+    fn numbers() -> Vec<u64>
+    fn open_count() -> u64
+    fn seconds() -> u64
+    fn version() -> str
+    /// The bytes on the disk.
+    fn size() -> u64
+    /// Counts a call that ran no command.
+    fn count()
+}
+
+priv fn now_ms() -> u64 needs { std.sys.Clock } { (std.sys.Clock.wall().ns / 1_000_000).to_u64() }
+
+pub layer Engine.Here(all: database.Databases): Engine needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
+    fn run(db: u64, words: Vec<Vec<u8>>) -> reply.Reply { all.run(db, words, now_ms()) }
+    fn on_vectors(db: u64, name: str, ask: database.VectorAsk) -> database.VectorAnswer { all.on_vectors(db, name, ask, now_ms()) }
+    fn create(db: Option<u64>) -> u64 fails { rpcbin.Fault } {
+        all.create(db, now_ms()) catch {
+            database.NoSuchNumber { .. } => fail refused("DB index is out of range"),
+            space.Broken { text } => fail failed(text),
+        }
+    }
+    fn delete(db: u64) fails { rpcbin.Fault } {
+        all.delete(db) catch {
+            database.NoSuchNumber { .. } => fail refused("failed to delete database $db: DB index is out of range"),
+            space.Broken { text } => fail failed("failed to delete database $db: $text"),
+        }
+    }
+    fn numbers() -> Vec<u64> { all.numbers() }
+    fn open_count() -> u64 { all.open_ones().len() }
+    fn seconds() -> u64 { all.seconds(now_ms()) }
+    fn version() -> str { all.version() }
+    fn size() -> u64 { database.folder_size(all.dir()) }
+    fn count() { all.count() }
+}
+
+// ---- faults
+
+/// What was asked is refused.
+pub fn refused(text: str) -> rpcbin.Fault { rpcbin.Fault { status: 1, code: -32000, text: text.clone() } }
+/// The service itself failed.
+pub fn failed(text: str) -> rpcbin.Fault { rpcbin.Fault { status: 1, code: -32603, text: text.clone() } }
+pub fn invalid(text: str) -> rpcbin.Fault { rpcbin.Fault { status: 6, code: -32602, text: text.clone() } }
+pub fn wrong_args(command: str) -> rpcbin.Fault { refused("(error) ERR wrong number of arguments for '$command' command") }
+
+pub fn index(db: u32) -> u64 fails { rpcbin.Fault } {
+    if db.to_u64() >= database.MOST { fail invalid("DB index is out of range: $db (valid indexes are 0..${database.MOST - 1})") }
+    db.to_u64()
+}
+
+/// The commands that only an admin may give, or this Hero itself.
+priv const ADMIN: [str; 13] = ["SHUTDOWN", "FLUSHDB", "CONFIG SET", "GRAPH.CLEAR", "GRAPH.NODE.PURGE_BY_PROP", "GRAPH.EDGE.PURGE_BY_PROP",
+    "GRAPH.ONTOLOGY.DELETE", "VECTOR.DEL", "VDEL", "VECTOR.DROP", "VDROP", "VECTOR.CLEAR", "VCLEAR"]
+
+pub fn admin_only() needs { rpcbin.Caller } fails { rpcbin.Fault } {
+    let who = rpcbin.Caller.who()
+    if !who.box && !who.admin { fail rpcbin.Fault { status: 4, code: -32054, text: "db.admin: admin only — the box itself, or a user on its admin list" } }
+}
+
+/// Refuses a command that the caller may not give.
+pub fn may_run(words: Vec<Vec<u8>>) needs { rpcbin.Caller } fails { rpcbin.Fault } {
+    if words.is_empty() { return () }
+    let first = (std.bytes.to_str(words[0].view_of()) ?? "").upper()
+    let both = if words.len() > 1 { "$first ${(std.bytes.to_str(words[1].view_of()) ?? "").upper()}" } else { first.clone() }
+    for a in ADMIN { if a == first || a == both { admin_only()? } }
+}
+
+pub fn words_of(line: str) -> Vec<Vec<u8>> { [std.bytes.of_str(w) for w in reply.split(line)] }
+
+// ---- ask and understand
+
+/// Runs a command and gives its answer; an error of the command is a failure of the method.
+pub fn ask(db: u32, words: Vec<str>) -> reply.Reply needs { Engine } fails { rpcbin.Fault } {
+    good(Engine.run(index(db)?, [std.bytes.of_str(w) for w in words]))?
+}
+
+pub fn good(r: reply.Reply) -> reply.Reply fails { rpcbin.Fault } {
+    match r {
+        .Error { text } => fail refused("(error) $text"),
+        .Failure { text } => fail failed("(error) $text"),
+        _ => r.clone(),
+    }
+}
+
+/// Name and arguments, and then as many as there are.
+pub fn with_more(first: Vec<str>, more: Vec<str>) -> Vec<str> {
+    let all = first.clone()
+    for m in more { all.push(m.clone()) }
+    all
+}
+
+pub fn number(r: reply.Reply) -> i64 { match r { .Int { n } => n, _ => 0 } }
+pub fn numbers_of(r: reply.Reply) -> Vec<u64> { [number(i).to_u64() for i in items(r)] }
+/// Words; "" for nothing, and for bytes that are no text.
+pub fn text(r: reply.Reply) -> str {
+    match r { .Simple { text } => text.clone(), .Bulk { bytes } => std.bytes.to_str(bytes.view_of()) ?? "", .Int { n } => "$n", _ => "" }
+}
+pub fn items(r: reply.Reply) -> Vec<reply.Reply> { match r { .Array { items } | .Map { items } => items.clone(), _ => [] } }
+pub fn texts(r: reply.Reply) -> Vec<str> { [text(i) for i in items(r)] }
+pub fn float(r: reply.Reply) -> Option<f64> {
+    match r { .Double { x } => .Some(x), .Bulk { .. } => numbers.score_of(text(r)), .Int { n } => .Some(n.to_f64()), _ => .None }
+}
+/// Keys and values in turn, from the item `from` on.
+pub fn map_of(all: Vec<reply.Reply>, from: u64) -> Map<str, str> {
+    let m: Map<str, str> = Map.new()
+    let i = from
+    while i + 1 < all.len() { m.insert(text(all[i]), text(all[i + 1])); i += 2 }
+    m
+}
+
+/// `1.5 MB`
+pub fn size_text(n: u64) -> str {
+    let (by, unit): (u64, str) = if n >= 1_073_741_824 { (1_073_741_824, "GB") } else if n >= 1_048_576 { (1_048_576, "MB") } else if n >= 1024 { (1024, "KB") } else { return "$n B" }
+    let shown = ""
+    std.text.push_f64(mut shown, n.to_f64() / by.to_f64(), 1)
+    "$shown $unit"
+}

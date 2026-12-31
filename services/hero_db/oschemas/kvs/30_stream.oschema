@@ -1,0 +1,17 @@
+# hero_db.kvs — stream result types
+
+# one stream entry
+StreamEntry = {
+  id:     str        # e.g. "1718000000000-0"
+  fields: {str: str}
+}
+
+# stream entries in id order
+StreamRangeResult = {
+  entries: [StreamEntry]
+}
+
+# XINFO STREAM output as JSON
+StreamInfoResult = {
+  info: str # XINFO STREAM (JSON)
+}

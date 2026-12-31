@@ -1,0 +1,217 @@
+/// One database: an ordered store of bytes in a folder, with one transaction at a time.
+///
+/// All that is written goes into the open transaction, which reads its own writes. [[Space.commit]] writes it as one frame:
+/// after a crash all of it is there, or nothing. A commit is with the operating system when it returns, so the end of the
+/// program loses nothing. It is on the disk within the [[Window]]: a loss of power takes at most that.
+namespace space
+
+/// So much may wait for the disk: so many commits, for so long.
+@derive(Copy, Eq)
+pub struct Window { pub writes: u64 = 100, pub millis: u64 = 100 }
+
+@derive(Copy)
+pub struct Options {
+    pub window: Window = Window {},
+    /// Values from 64 KiB on in files of their own, so that a merge of the rows does not write them again.
+    pub separate: bool = true,
+}
+
+priv const SEPARATE_FROM: u64 = 65_536
+/// The longest key of a row, and the longest value.
+pub const MAX_KEY: u64 = 65_535
+/// Written by [[Space.sync]]: a sync needs a frame to go with. No row of a caller begins with it.
+priv const MARK: u8 = 0xff
+
+pub linear struct Space {
+    priv db: kv.KvDb
+    priv dir: str
+    priv window: Window
+    priv over: Overlay
+    /// Commits that are not on the disk yet, and the time of the first.
+    priv waiting: u64
+    priv oldest: u64
+    priv out: std.bytes.Bytes
+}
+
+/// `Ordered` stands for "with the operating system": the engine writes the frame, and this leaves out the wait for the disk.
+/// Its own `Async` keeps frames in the memory of the program, and a killed program would lose what it had confirmed.
+priv layer NoWait: std.sys.Fs needs { std.sys.Fs } {
+    fn sync(fd: std.os.Fd, how: std.os.SyncMode) fails { std.sys.IoError } {
+        if how is .Ordered { return () }
+        std.sys.Fs.sync(fd, how)?
+    }
+    ..
+}
+
+/// Opens the database in `dir`, and makes it when there is none.
+pub fn Space.open(dir: str, options: Options) -> Space needs { std.sys.Fs } fails { Broken } {
+    let config = kv.Config { durability: .Ordered, blob_threshold: if options.separate { SEPARATE_FROM } else { 0 }, block_cache_slots: 4096 }
+    let db = kv.KvDb.open_with(dir, config) catch { e => fail broken(e) }
+    Space { db, dir: dir.clone(), window: options.window, over: Overlay.new(), waiting: 0, oldest: 0, out: std.bytes.Bytes.new() }
+}
+
+/// Puts all that was committed on the disk, and closes. What was not committed is gone.
+pub fn Space.close(move s: Space) needs { std.sys.Fs } fails { Broken } {
+    let Space { db, .. } = move s
+    kv.KvDb.close(move db) catch { e => fail broken(e) }
+}
+
+pub fn Space.close_quiet(move s: Space) needs { std.sys.Fs } {
+    let Space { db, .. } = move s
+    kv.KvDb.close_quiet(move db)
+}
+
+/// The value of `key` in `into`, which is made empty first. False: no such row.
+pub fn Space.get_into(mut s: Space, key: [u8], mut into: std.bytes.Bytes) -> bool needs { std.sys.Fs } fails { Broken } {
+    into.clear()
+    if s.over.find(key) is .Some(i) {
+        if !s.over.ops[i].put { return false }
+        into.push_bytes(s.over.value(i))
+        return true
+    }
+    s.db.get_into(key, mut into) catch { e => fail broken(e) }
+}
+
+pub fn Space.get(mut s: Space, key: [u8]) -> Option<Vec<u8>> needs { std.sys.Fs } fails { Broken } {
+    if s.over.find(key) is .Some(i) { return if s.over.ops[i].put { .Some(s.over.value(i).to_vec()) } else { .None } }
+    s.out.clear()
+    let there = s.db.get_into(key, mut s.out) catch { e => fail broken(e) }
+    if there { .Some(s.out.view_of().to_vec()) } else { .None }
+}
+
+pub fn Space.has(mut s: Space, key: [u8]) -> bool needs { std.sys.Fs } fails { Broken } {
+    if s.over.find(key) is .Some(i) { return s.over.ops[i].put }
+    s.out.clear()
+    s.db.get_into(key, mut s.out) catch { e => fail broken(e) }
+}
+
+pub fn Space.put(mut s: Space, key: [u8], value: [u8]) fails { Broken } {
+    if key.len > MAX_KEY { fail broken(kv.Error.KeyTooLarge) }
+    s.over.set(key, value, true)
+}
+
+pub fn Space.delete(mut s: Space, key: [u8]) fails { Broken } {
+    if key.len > MAX_KEY { fail broken(kv.Error.KeyTooLarge) }
+    s.over.set(key, b"", false)
+}
+
+/// The first key after all that begin with `prefix`. Empty: there is none.
+pub fn after_prefix(prefix: [u8]) -> Vec<u8> {
+    let end = prefix.to_vec()
+    while end.len() > 0 {
+        let last = end.len() - 1
+        if end[last] < 0xff { end[last] += 1; return end }
+        end.truncate(last)
+    }
+    end
+}
+
+/// The rows from `from` up to `to`, by key, with those of the transaction, until `each` says false. An empty `to` is no end.
+pub fn Space.range(s: Space, from: [u8], to: [u8], each: ([u8], [u8]) -> bool) needs { std.sys.Fs } fails { Broken } {
+    let end: Option<[u8]> = if to.len > 0 { .Some(to) } else { .None }
+    let own = if s.over.is_empty() { [] } else { s.over.between(from, to) }
+    if own.is_empty() {
+        let _ = s.db.scan_each_while(.Some(from), end) { k, v => k[0] != MARK && each(k, v) } catch { e => fail broken(e) }
+        return ()
+    }
+    let next: u64 = 0
+    let on = true
+    let _ = s.db.scan_each_while(.Some(from), end) { k, v =>
+        if k[0] == MARK { return false }
+        while on && next < own.len() && std.bytes.cmp(s.over.key(own[next]), k) is .Less {
+            if s.over.ops[own[next]].put { on = each(s.over.key(own[next]), s.over.value(own[next])) }
+            next += 1
+        }
+        if on {
+            if next < own.len() && std.bytes.eq(s.over.key(own[next]), k) {
+                if s.over.ops[own[next]].put { on = each(k, s.over.value(own[next])) }
+                next += 1
+            } else { on = each(k, v) }
+        }
+        on
+    } catch { e => fail broken(e) }
+    while on && next < own.len() {
+        if s.over.ops[own[next]].put { on = each(s.over.key(own[next]), s.over.value(own[next])) }
+        next += 1
+    }
+}
+
+/// The rows whose key begins with `prefix`, by key, until `each` says false.
+pub fn Space.prefix(s: Space, prefix: [u8], each: ([u8], [u8]) -> bool) needs { std.sys.Fs } fails { Broken } {
+    let to = after_prefix(prefix)
+    s.range(prefix, to.view_of(), each)?
+}
+
+/// Deletes all rows whose key begins with `prefix`, and says how many there were.
+pub fn Space.delete_prefix(mut s: Space, prefix: [u8]) -> u64 needs { std.sys.Fs } fails { Broken } {
+    let doomed: Vec<Vec<u8>> = []
+    s.prefix(prefix) { k, _ => doomed.push(k.to_vec()); true }?
+    for k in doomed { s.over.set(k.view_of(), b"", false) }
+    doomed.len()
+}
+
+/// Forgets what the transaction wrote.
+pub fn Space.rollback(mut s: Space) { s.over.clear() }
+
+/// Writes the transaction. `now` is in milliseconds, for the [[Window]]. After a failure nothing of it is there,
+/// but for `CommitUnknown`: that only a new [[Space.open]] can tell.
+pub fn Space.commit(mut s: Space, now: u64) needs { std.sys.Fs } fails { Broken } {
+    if s.over.is_empty() { return () }
+    let batch = kv.WriteBatch.with_capacity(s.over.bytes.len() + s.over.ops.len() * 16)
+    for i in 0..s.over.ops.len() {
+        if s.over.ops[i].put { batch.put(s.over.key(i), s.over.value(i)) } else { batch.delete(s.over.key(i)) }
+    }
+    s.over.clear()
+    if s.waiting == 0 { s.oldest = now }
+    let due = s.waiting >= s.window.writes || now >= s.oldest + s.window.millis
+    s.write(batch, due)?
+    s.waiting = if due { 0 } else { s.waiting + 1 }
+}
+
+priv fn Space.write(mut s: Space, batch: kv.WriteBatch, wait: bool) needs { std.sys.Fs } fails { Broken } {
+    provide { NoWait } { s.db.write_batch_with(batch, if wait { .Stable } else { .Ordered }) catch { e => fail broken(e) } }
+}
+
+/// Whether commits wait for the disk since `millis` ago or longer.
+pub fn Space.is_due(s: Space, now: u64) -> bool { s.waiting > 0 && now >= s.oldest + s.window.millis }
+
+/// Puts all commits on the disk.
+pub fn Space.sync(mut s: Space) needs { std.sys.Fs } fails { Broken } {
+    if s.waiting == 0 { return () }
+    let batch = kv.WriteBatch.new()
+    let mark: [u8; 1] = [MARK]
+    batch.put(mark, b"")
+    s.write(batch, true)?
+    s.waiting = 0
+}
+
+/// Brings the rows together in few files, and gives the room of old values back.
+pub fn Space.compact(mut s: Space) needs { std.sys.Fs } fails { Broken } {
+    s.db.compact() catch { e => fail broken(e) }
+    s.waiting = 0
+}
+
+/// Gives the room of large values back that nobody has any more, when that is half of a file.
+pub fn Space.tidy(mut s: Space) needs { std.sys.Fs } fails { Broken } { let _ = s.db.blob_gc(50) catch { e => fail broken(e) } }
+
+/// Whether an error left it unsure what is on the disk. It must be closed and opened again.
+pub fn Space.is_broken(s: Space) -> bool { s.db.is_poisoned() }
+
+pub fn Space.window(s: Space) -> Window { s.window }
+pub fn Space.dir(s: Space) -> str { s.dir.clone() }
+
+/// The store cannot do it: the disk, or damage. `text` says what, for a person.
+pub struct Broken { pub text: str }
+
+priv fn broken(e: kv.Error) -> Broken {
+    Broken { text: match e {
+        .Io => "the disk refused a read or a write",
+        .Corrupt => "the files of this database are damaged",
+        .CommitUnknown => "a write failed, and it is not known whether it is there",
+        .KeyTooLarge => "a key is longer than $MAX_KEY bytes",
+        .Locked => "another program has this database open",
+        .Poisoned => "a write failed earlier, and the database must be opened again",
+        .Exhausted => "too much in one write",
+        _ => "the store refused",
+    } }
+}

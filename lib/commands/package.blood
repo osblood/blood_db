@@ -1,0 +1,12 @@
+/// The commands: words in, a `reply.Reply` out. Every command is one transaction on one database.
+Package {
+    name: "commands"
+    deps: [
+        Dep { name: "datatypes", source: .Path { path: "../datatypes" }, caps: [.Fs] },
+        Dep { name: "graph_store", source: .Path { path: "../graph_store" }, caps: [.Fs] },
+        Dep { name: "vectors", source: .Path { path: "../vectors" }, caps: [.Fs] },
+        Dep { name: "space", source: .Path { path: "../space" }, caps: [.Fs] },
+        Dep { name: "numbers", source: .Path { path: "../numbers" } },
+        Dep { name: "reply", source: .Path { path: "../reply" } },
+    ]
+}

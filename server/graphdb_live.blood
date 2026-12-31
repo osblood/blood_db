@@ -1,0 +1,143 @@
+/// Nodes, edges and the ways between them.
+namespace db.graphdb
+
+priv fn call(n: u32, words: Vec<str>) -> reply.Reply needs { db.engine.Engine } fails { rpcbin.Fault } { db.engine.ask(n, words)? }
+priv fn done(r: reply.Reply) -> OkResult { let _ = r; OkResult { result: "OK" } }
+
+/// The word PROP and then keys and values: so a property may have the name PROP itself.
+priv fn with_properties(first: Vec<str>, all: Vec<NodeProperty>) -> Vec<str> {
+    let words = first.clone()
+    words.push("PROP")
+    for p in all { words.push(p.key.clone()); words.push(p.value.clone()) }
+    words
+}
+
+/// Keys and values as a JSON object; of a key that is there twice the last one counts.
+priv fn object(all: Vec<NodeProperty>) -> str {
+    let m: Map<str, str> = Map.new()
+    for p in all { m.insert(p.key.clone(), p.value.clone()) }
+    "{${std.text.join(["${reply.quoted(k)}:${reply.quoted(v)}" for (k, v) in m.entries()], ",")}}"
+}
+
+priv struct Wish { priv key: str, priv op: str, priv value: str, priv value2: str }
+
+priv fn with_filter(first: Vec<str>, w: Wish) -> Vec<str> {
+    let words = first.clone()
+    let (key, op, value, value2) = (w.key.clone(), w.op.clone(), w.value.clone(), w.value2.clone())
+    if key == "" || value == "" { return words }
+    words.push("PROP"); words.push(key.clone())
+    if op == "" { words.push(commands.SAME.clone()); words.push(value.clone()) } else {
+        words.push(op.clone()); words.push(value.clone())
+        if op.upper() == "BETWEEN" && value2 != "" { words.push(value2.clone()) }
+    }
+    words
+}
+
+priv fn with_limit(first: Vec<str>, word: str, n: Option<u32>) -> Vec<str> {
+    let words = first.clone()
+    if (n ?? 0) > 0 { words.push(word.clone()); words.push("${n ?? 0}") }
+    words
+}
+
+priv fn with_kind(first: Vec<str>, kind: Option<str>) -> Vec<str> {
+    let words = first.clone()
+    if (kind ?? "") != "" { words.push("TYPE"); words.push((kind ?? "").clone()) }
+    words
+}
+
+priv fn way(d: Direction) -> str { match d { .Out => "OUT", .In => "IN", .Both => "BOTH" } }
+
+priv fn page(name: str, req: GraphScanReq) -> ScanResult needs { db.engine.Engine } fails { rpcbin.Fault } {
+    let all = db.engine.items(call(req.db, [name.clone(), "CURSOR", "${req.cursor}", "COUNT", "${req.count ?? 0}"])?)
+    let objects: Vec<GraphObject> = []
+    for r in db.engine.items(all[1]) { let parts = db.engine.items(r); objects.push(GraphObject { id: db.engine.number(parts[0]).to_u64(), properties: db.engine.map_of(parts, 1) }) }
+    ScanResult { objects, next_cursor: db.engine.number(all[0]).to_u64() }
+}
+
+priv fn properties(n: u32, name: str, id: u64) -> Map<str, str> needs { db.engine.Engine } fails { rpcbin.Fault } {
+    db.engine.map_of(db.engine.items(call(n, [name.clone(), "$id"])?), 0)
+}
+
+pub layer GraphdbApi.Live: GraphdbApi needs { db.engine.Engine, rpcbin.Caller } {
+    fn graph_node_add(req: GraphNodeAddReq) -> NodeAddResult fails { rpcbin.Fault } {
+        NodeAddResult { node_id: db.engine.number(call(req.db, with_properties(["GRAPH.NODE.ADD", req.node_type.clone()], req.properties))?).to_u64() }
+    }
+    fn graph_node_add_batch(req: GraphNodeAddBatchReq) -> Vec<u64> fails { rpcbin.Fault } {
+        if req.nodes.is_empty() { return [] }
+        let all = std.text.join(["{\"node_type\":${reply.quoted(n.node_type)},\"properties\":${object(n.properties)}}" for n in req.nodes], ",")
+        db.engine.numbers_of(call(req.db, ["GRAPH.NODE.ADD_BATCH", "[$all]"])?)
+    }
+    fn graph_node_get(req: GraphNodeReq) -> NodeGetResult fails { rpcbin.Fault } { NodeGetResult { node_id: req.node_id, properties: properties(req.db, "GRAPH.NODE.GET", req.node_id)? } }
+    fn graph_node_set(req: GraphNodeSetReq) -> OkResult fails { rpcbin.Fault } { done(call(req.db, ["GRAPH.NODE.SET", "${req.node_id}", req.key.clone(), req.value.clone()])?) }
+    fn graph_node_del(req: GraphNodeReq) -> NodeDelResult fails { rpcbin.Fault } { NodeDelResult { edges_deleted: db.engine.number(call(req.db, ["GRAPH.NODE.DEL", "${req.node_id}"])?) } }
+    fn graph_node_find(req: GraphNodeFindReq) -> NodeIdsResult fails { rpcbin.Fault } {
+        let words = with_filter(["GRAPH.NODE.FIND", req.node_type.clone()], Wish { key: req.prop_key.clone(), op: req.prop_op.clone(), value: req.prop_value.clone(), value2: req.prop_value2.clone() })
+        NodeIdsResult { node_ids: db.engine.numbers_of(call(req.db, with_limit(words, "LIMIT", req.limit))?) }
+    }
+    fn graph_node_count(req: GraphTypeCountReq) -> i64 fails { rpcbin.Fault } {
+        db.engine.number(call(req.db, if (req.node_type ?? "") == "" { ["GRAPH.NODE.COUNT"] } else { ["GRAPH.NODE.COUNT", (req.node_type ?? "").clone()] })?)
+    }
+    fn graph_edge_add(req: GraphEdgeAddReq) -> EdgeAddResult fails { rpcbin.Fault } {
+        EdgeAddResult { edge_id: db.engine.number(call(req.db, with_properties(["GRAPH.EDGE.ADD", req.edge_type.clone(), "${req.r#from}", "${req.to}"], req.properties))?).to_u64() }
+    }
+    fn graph_edge_add_batch(req: GraphEdgeAddBatchReq) -> Vec<u64> fails { rpcbin.Fault } {
+        if req.edges.is_empty() { return [] }
+        let all = std.text.join(["{\"edge_type\":${reply.quoted(e.edge_type)},\"from\":${e.r#from},\"to\":${e.to},\"properties\":${object(e.properties)}}" for e in req.edges], ",")
+        db.engine.numbers_of(call(req.db, ["GRAPH.EDGE.ADD_BATCH", "[$all]"])?)
+    }
+    fn graph_edge_get(req: GraphEdgeReq) -> EdgeGetResult fails { rpcbin.Fault } { EdgeGetResult { edge_id: req.edge_id, properties: properties(req.db, "GRAPH.EDGE.GET", req.edge_id)? } }
+    fn graph_edge_set(req: GraphEdgeSetReq) -> OkResult fails { rpcbin.Fault } {
+        if req.key.starts_with("_") { fail db.engine.invalid("property names starting with '_' are reserved for the engine") }
+        done(call(req.db, ["GRAPH.EDGE.SET", "${req.edge_id}", req.key.clone(), req.value.clone()])?)
+    }
+    fn graph_edge_del(req: GraphEdgeReq) -> OkResult fails { rpcbin.Fault } { done(call(req.db, ["GRAPH.EDGE.DEL", "${req.edge_id}"])?) }
+    fn graph_edge_find(req: GraphEdgeFindReq) -> EdgeIdsResult fails { rpcbin.Fault } {
+        let words: Vec<str> = ["GRAPH.EDGE.FIND", req.edge_type.clone()]
+        if (req.r#from ?? 0) > 0 { words.push("FROM"); words.push("${req.r#from ?? 0}") }
+        if (req.to ?? 0) > 0 { words.push("TO"); words.push("${req.to ?? 0}") }
+        words = with_filter(words, Wish { key: req.prop_key.clone(), op: req.prop_op.clone(), value: req.prop_value.clone(), value2: req.prop_value2.clone() })
+        EdgeIdsResult { edge_ids: db.engine.numbers_of(call(req.db, with_limit(words, "LIMIT", req.limit))?) }
+    }
+    fn graph_edge_count(req: GraphEdgeCountReq) -> i64 fails { rpcbin.Fault } {
+        db.engine.number(call(req.db, if (req.edge_type ?? "") == "" { ["GRAPH.EDGE.COUNT"] } else { ["GRAPH.EDGE.COUNT", (req.edge_type ?? "").clone()] })?)
+    }
+    fn graph_neighbors(req: GraphNeighborsReq) -> NodeIdsResult fails { rpcbin.Fault } {
+        // The direction is last: the last one counts, so a type with the name `in` changes nothing.
+        let words = with_kind(with_limit(["GRAPH.NEIGHBORS", "${req.node_id}"], "LIMIT", req.limit), req.edge_type)
+        words.push(way(req.direction))
+        NodeIdsResult { node_ids: db.engine.numbers_of(call(req.db, words)?) }
+    }
+    fn graph_traverse(req: GraphTraverseReq) -> TraverseResult fails { rpcbin.Fault } {
+        let words = with_limit(["GRAPH.TRAVERSE", "${req.node_id}", way(req.direction)], "DEPTH", req.depth)
+        TraverseResult { steps: reply.json(call(req.db, with_kind(with_limit(words, "LIMIT", req.limit), req.edge_type))?) }
+    }
+    fn graph_path(req: GraphPathReq) -> str fails { rpcbin.Fault } {
+        reply.json(call(req.db, with_kind(with_limit(["GRAPH.PATH", "${req.r#from}", "${req.to}"], "MAXDEPTH", req.max_depth), req.edge_type))?)
+    }
+    fn graph_node_scan(req: GraphScanReq) -> ScanResult fails { rpcbin.Fault } { page("GRAPH.NODE.SCAN", req)? }
+    fn graph_edge_scan(req: GraphScanReq) -> ScanResult fails { rpcbin.Fault } { page("GRAPH.EDGE.SCAN", req)? }
+    fn graph_stats(req: GraphDbReq) -> Map<str, str> fails { rpcbin.Fault } {
+        let all = db.engine.items(call(req.db, ["GRAPH.STATS"])?)
+        let m: Map<str, str> = Map.new()
+        for i in 0..all.len() / 2 {
+            let v = all[2 * i + 1].clone()
+            m.insert(db.engine.text(all[2 * i]), if v is .Array { .. } { std.text.join(db.engine.texts(v), ",") } else { db.engine.text(v) })
+        }
+        m
+    }
+    fn graph_clear(req: GraphDbReq) -> OkResult fails { rpcbin.Fault } {
+        let _ = db.engine.index(req.db)?
+        db.engine.admin_only()?
+        done(call(req.db, ["GRAPH.CLEAR"])?)
+    }
+    fn graph_node_purge_by_prop(req: GraphNodePurgeReq) -> i64 fails { rpcbin.Fault } {
+        let _ = db.engine.index(req.db)?
+        db.engine.admin_only()?
+        db.engine.number(call(req.db, ["GRAPH.NODE.PURGE_BY_PROP", req.node_type.clone(), req.prop_key.clone(), req.prop_value.clone()])?)
+    }
+    fn graph_edge_purge_by_prop(req: GraphEdgePurgeReq) -> i64 fails { rpcbin.Fault } {
+        let _ = db.engine.index(req.db)?
+        db.engine.admin_only()?
+        db.engine.number(call(req.db, ["GRAPH.EDGE.PURGE_BY_PROP", req.edge_type.clone(), req.prop_key.clone(), req.prop_value.clone()])?)
+    }
+}

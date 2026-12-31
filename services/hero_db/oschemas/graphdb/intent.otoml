@@ -1,0 +1,281 @@
+O:
+format  = "hero.intent/1"
+level   = "domain"
+module  = "hero_db"
+domain  = "graphdb"
+summary = "hero_db GRAPHDB domain — typed nodes/edges, traversal, shortest path, and graph management"
+source_hash = "sha256:e1caf8cb0569e2cb0683d725a8275fb07d3e2cf497d2c8325913731ff4840ddf"
+
+purposes = [
+  "add a node of type user to the graph",
+  "delete all edges of type knows",
+  "clear the entire graph database",
+  "find nodes with property age greater than 30",
+  "how do I get the shortest path between two nodes?",
+  "can I batch add edges in one call?",
+  "which nodes are connected to node 42?",
+  "the graph seems to be missing nodes I added",
+  "the graph traversal from node 5 to node 10 is empty",
+  "node count is zero even after adding nodes",
+  "I need a list of all nodes of type product",
+  "I want to know the number of edges between types",
+  "run a traversal from node 42 with depth 3",
+  "link two graph nodes together with an edge type 'connects'",
+  "graph stats",
+  "purge nodes by prop",
+  "delete all nodes in graph database 2",
+  "scan edges with cursor 0 in database 1",
+  "batch insert 500 nodes from build job",
+  "clear graph before each test run",
+]
+
+[[method]]
+name    = "graph_node_add"
+summary = "Create a typed node with properties"
+purposes = [
+  "how can I create a typed node?",
+  "i need to create a node of type alert with severity high",
+  "need to insert a node of type product",
+  "create node type 'server' in database 3",
+]
+
+[[method]]
+name    = "graph_node_add_batch"
+summary = "Ids in input order"
+purposes = [
+  "batch insert nodes for testing",
+  "how can I add many nodes at once?",
+  "the batch insert failed halfway",
+  "insert multiple nodes at once for migration",
+  "import 500 nodes from CSV file into the graph",
+]
+
+[[method]]
+name    = "graph_node_get"
+summary = "Read a node's properties"
+purposes = [
+  "get properties of node 123",
+  "how can I read a node's properties?",
+  "the node properties are missing",
+  "retrieve node 123's properties from database 5",
+  "read node 42 properties from database 1",
+]
+
+[[method]]
+name    = "graph_node_set"
+summary = "Set one property on an existing node"
+purposes = [
+  "update node 3 property value",
+  "how can I modify a node's attribute?",
+  "the node property refuses to update",
+  "need to set a new value on node 8",
+  "set node 10 property 'x' to 'y' via script",
+]
+
+[[method]]
+name    = "graph_node_del"
+summary = "Deletes incident edges"
+purposes = [
+  "remove node 45",
+  "drop node 45 from the graph database",
+  "deleting a node left orphan edges",
+  "delete graph node 50 and tell me how many edges were removed",
+  "erase graph node 100 from database 4",
+]
+
+[[method]]
+name    = "graph_node_find"
+summary = "Node ids of a type, optionally filtered by one property comparison"
+purposes = [
+  "find nodes of type person",
+  "how do I search for nodes by property?",
+  "the node find query returned nothing",
+  "need to locate nodes matching criteria",
+]
+
+[[method]]
+name    = "graph_node_count"
+summary = "Number of nodes, optionally of one type"
+purposes = [
+  "display the total node count for graph database 1",
+  "what is the node count for type product in database 2",
+  "the node count for type 'user' is not updating after inserts",
+  "need to get the total node number",
+  "how many nodes of type user are in database 5",
+]
+
+[[method]]
+name    = "graph_edge_add"
+summary = "Create a typed edge between two existing nodes"
+purposes = [
+  "add an edge of type knows from node 1 to node 2",
+  "how can I connect two nodes with an edge?",
+  "the edge add failed because one node doesn't exist",
+  "need to link two nodes together",
+  "create an edge type 'owns' linking nodes 10 and 20 in db 1",
+]
+
+[[method]]
+name    = "graph_edge_add_batch"
+summary = "Ids in input order"
+purposes = [
+  "batch add several edges at once",
+  "how do I bulk create edges?",
+  "the batch edge add returned mismatched ids",
+  "need to insert multiple edges in one request",
+  "add batch of 200 edges from edge list",
+]
+
+[[method]]
+name    = "graph_edge_get"
+summary = "Read an edge's properties"
+purposes = [
+  "get properties of edge 456",
+  "how can I read an edge's details?",
+  "the edge properties are empty",
+  "need to fetch edge metadata",
+  "read edge 789 properties from db 2",
+]
+
+[[method]]
+name    = "graph_edge_set"
+summary = "Set one property on an existing edge"
+purposes = [
+  "update the weight property of edge 3 to 10",
+  "how do I change an edge attribute?",
+  "the edge property update is not applying",
+  "need to modify an edge's property",
+  "change the cost property of edge 55 to 5 in db 1",
+]
+
+[[method]]
+name    = "graph_edge_del"
+summary = "Delete one edge"
+purposes = [
+  "delete edge 999",
+  "how can I remove a single edge?",
+  "deleting an edge left no trace",
+  "erase edge 999 from graph database 2",
+  "remove edge 12 from database 6 via script",
+]
+
+[[method]]
+name    = "graph_edge_find"
+summary = "Edge ids of a type, optionally filtered by endpoints and one property comparison"
+purposes = [
+  "find edges of type knows",
+  "how do I search for edges by type and endpoints?",
+  "the edge find query timed out",
+  "need to locate edges matching filter",
+  "search for edges from node 5 to node 10 of type 'follows'",
+]
+
+[[method]]
+name    = "graph_edge_count"
+summary = "Number of edges, optionally of one type"
+purposes = [
+  "count all edges in the graph",
+  "how many edges of type 'friend' are there?",
+  "the edge count shows zero despite edges existing",
+  "need to get the edge count per type",
+  "retrieve the number of edges of type 'connects' in database 7",
+]
+
+[[method]]
+name    = "graph_neighbors"
+summary = "Ids of nodes directly connected to a node, by direction and edge type"
+purposes = [
+  "list neighbors of node 42",
+  "how can I get the neighbors of a node?",
+  "the neighbor query returned no results",
+  "need to find all adjacent nodes",
+  "get outbound neighbors of node 88 with edge type 'linked' in db 4",
+]
+
+[[method]]
+name    = "graph_traverse"
+summary = "Multi-hop walk from a node by direction, edge type and depth"
+purposes = [
+  "traverse the graph from node 1 with depth 3",
+  "how do I walk through connected nodes?",
+  "the traversal stopped too early",
+  "need to explore paths from a starting node",
+  "run traversal from node 15 depth 5 in db 2 via CI",
+]
+
+[[method]]
+name    = "graph_path"
+summary = "Shortest path (JSON)"
+purposes = [
+  "find shortest path between node A and node B",
+  "how can I get the shortest route between two nodes?",
+  "the shortest path between node 5 and node 10 returned empty",
+  "need to discover the connection between two nodes",
+  "get shortest path from 1 to 100 in database 3",
+]
+
+[[method]]
+name    = "graph_node_scan"
+summary = "Loop until next_cursor=0"
+purposes = [
+  "scan all nodes in database 8",
+  "show all nodes in graph database 1 using scan",
+  "paginate through all nodes in database 2",
+  "iterate over all nodes in database 3",
+  "get every node in graph database 2",
+]
+
+[[method]]
+name    = "graph_edge_scan"
+summary = "Loop until next_cursor=0"
+purposes = [
+  "scan all edges",
+  "how do I iterate over all edges?",
+  "the edge scan output does not include all edges in database 1",
+  "retrieve all edge records from graph database 2 using scan",
+  "iterate through edges in graph database 3 starting at cursor 0",
+]
+
+[[method]]
+name    = "graph_stats"
+summary = "Node/edge totals"
+purposes = [
+  "show graph statistics",
+  "display the node and edge totals for graph database 1",
+  "the graph stats for database 2 show mismatched node and edge counts",
+  "need to get overall graph size",
+  "retrieve the graph statistics for database 2",
+]
+
+[[method]]
+name    = "graph_clear"
+summary = "Drops all nodes+edges"
+purposes = [
+  "clear the entire graph database",
+  "how can I reset the graph to empty?",
+  "the graph is corrupted and needs a clean slate",
+  "need to wipe all data from the graph",
+  "delete everything in graph db 5",
+]
+
+[[method]]
+name    = "graph_node_purge_by_prop"
+summary = "Deleted count"
+purposes = [
+  "purge nodes with property status=inactive",
+  "how do I delete all nodes matching a property?",
+  "the purge deleted more nodes than expected",
+  "need to remove nodes by property value",
+  "delete nodes of type 'temp' with age < 10 in db 1",
+]
+
+[[method]]
+name    = "graph_edge_purge_by_prop"
+summary = "Deleted count"
+purposes = [
+  "purge edges with property type=obsolete",
+  "how can I remove edges by property?",
+  "the edge purge removed no edges",
+  "need to clean up edges based on condition",
+  "delete edges of type 'old' in database 3",
+]

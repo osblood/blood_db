@@ -1,0 +1,58 @@
+namespace resp
+
+/// A request in short: its words with `|` between them, or what is wrong with it.
+priv fn seen(s: str) -> str {
+    match read(std.bytes.of_str(s).view_of()) {
+        .More { least } => "more $least",
+        .Words { words, used } => "$used ${std.text.join([std.bytes.to_str(w.view_of()) ?? "?" for w in words], "|")}",
+        .Refused { line, used } => "$used $line",
+        .Broken => "broken",
+    }
+}
+
+test "requests" {
+    assert seen("*2\r\n$3\r\nGET\r\n$1\r\nk\r\nPING\r\n") == "20 GET|k"
+    assert seen("*1\r\n$0\r\n\r\n") == "10 "
+    assert seen("*0\r\n") == "4 "
+    assert seen("*-1\r\n") == "5 ERR empty command"
+    assert seen("+OK\r\n") == "5 ERR invalid command format"
+    assert seen(":5\r\n") == "4 ERR invalid command format"
+    assert seen("*2\r\n$3\r\nGET\r\n:5\r\n") == "17 ERR invalid command argument"
+    assert seen("*2\r\n$3\r\nGET\r\n$-1\r\n") == "18 ERR invalid command argument"
+    assert seen("*2\r\n*1\r\n:1\r\n$1\r\nk\r\n") == "19 ERR invalid command argument"
+    assert seen("PING\r\n") == "6 PING"
+    assert seen("SET k \"a b\"  c\nGET") == "15 SET|k|a b|c"
+    assert seen("\r\n") == "2 "
+}
+
+test "a request that is not whole, at every place" {
+    let whole = std.bytes.of_str("*3\r\n$3\r\nSET\r\n$1\r\nk\r\n*1\r\n$5\r\nhello\r\n")
+    for i in 0..whole.len() {
+        match read(whole[0..i]) { .More { least } => { assert least > i; assert least <= whole.len() }, _ => { assert false } }
+    }
+    assert seen("*2\r\n$3\r\nSET\r\n$1000\r\nabc") == "more 1022"
+}
+
+test "bytes that are not the protocol" {
+    for s in ["*x\r\n", "*1\r\n$$x\r\n", "$-2\r\n", "*-2\r\n", "*1\r\n$536870913\r\n", "*1\r\n$1\r\nabc", "*1\r\n?\r\n", ":x\r\n"] { assert seen(s) == "broken" }
+    let deep = ""
+    for _ in 0..200 { deep.push("*1\r\n") }
+    assert seen(deep) == "broken"
+}
+
+priv fn shown(r: reply.Reply, version: u8) -> str {
+    let out = std.bytes.Bytes.new()
+    write(mut out, r, version)
+    std.bytes.to_str(out.view_of()) ?? "?"
+}
+
+test "answers in both versions" {
+    assert shown(reply.ok(), 2) == "+OK\r\n"
+    assert shown(reply.error("ERR a\r\nb"), 2) == "-ERR a  b\r\n"
+    assert shown(reply.text("héy"), 2) == "$4\r\nhéy\r\n"
+    assert shown(reply.Reply.Null, 2) == "$-1\r\n" && shown(reply.Reply.Null, 3) == "_\r\n"
+    assert shown(reply.Reply.NullArray, 2) == "*-1\r\n" && shown(reply.Reply.NullArray, 3) == "_\r\n"
+    let m = reply.Reply.Map { items: [reply.text("a"), reply.Reply.Double { x: 1.5 }] }
+    assert shown(m, 2) == "*2\r\n$1\r\na\r\n$3\r\n1.5\r\n"
+    assert shown(m, 3) == "%1\r\n$1\r\na\r\n,1.5\r\n"
+}

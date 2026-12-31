@@ -1,0 +1,39 @@
+# hero_db.graphdb — RPCs (/api/graphdb/rpc on rpc.sock)
+
+service HeroDbGraphService {
+  version:     "0.6.0"
+  description: "hero_db GRAPHDB domain — typed nodes/edges, traversal, shortest path, and graph management"
+
+  # ── nodes ───────────────────────────────────────────────────────────────────
+  graph_node_add(req: GraphNodeAddReq)             -> NodeAddResult # create a typed node with properties; returns its id
+  graph_node_add_batch(req: GraphNodeAddBatchReq)  -> [u64]         # ids in input order
+  graph_node_get(req: GraphNodeReq)                -> NodeGetResult # read a node's properties
+  graph_node_set(req: GraphNodeSetReq)             -> OkResult      # set one property on an existing node
+  graph_node_del(req: GraphNodeReq)                -> NodeDelResult # deletes incident edges
+  graph_node_find(req: GraphNodeFindReq)           -> NodeIdsResult # node ids of a type, optionally filtered by one property comparison
+  graph_node_count(req: GraphTypeCountReq)         -> i64           # number of nodes, optionally of one type
+
+  # ── edges ───────────────────────────────────────────────────────────────────
+  graph_edge_add(req: GraphEdgeAddReq)             -> EdgeAddResult # create a typed edge between two existing nodes; returns its id
+  graph_edge_add_batch(req: GraphEdgeAddBatchReq)  -> [u64]         # ids in input order
+  graph_edge_get(req: GraphEdgeReq)                -> EdgeGetResult # read an edge's properties
+  graph_edge_set(req: GraphEdgeSetReq)             -> OkResult      # set one property on an existing edge
+  graph_edge_del(req: GraphEdgeReq)                -> OkResult      # delete one edge
+  graph_edge_find(req: GraphEdgeFindReq)           -> EdgeIdsResult # edge ids of a type, optionally filtered by endpoints and one property comparison
+  graph_edge_count(req: GraphEdgeCountReq)         -> i64           # number of edges, optionally of one type
+
+  # ── traversal ───────────────────────────────────────────────────────────────
+  graph_neighbors(req: GraphNeighborsReq)          -> NodeIdsResult # ids of nodes directly connected to a node, by direction and edge type
+  graph_traverse(req: GraphTraverseReq)            -> TraverseResult # multi-hop walk from a node by direction, edge type and depth; steps as JSON
+  graph_path(req: GraphPathReq)                    -> str           # shortest path (JSON)
+
+  # ── bulk export ─────────────────────────────────────────────────────────────
+  graph_node_scan(req: GraphScanReq)               -> ScanResult    # loop until next_cursor=0
+  graph_edge_scan(req: GraphScanReq)               -> ScanResult    # loop until next_cursor=0
+
+  # ── management ──────────────────────────────────────────────────────────────
+  graph_stats(req: GraphDbReq)                     -> {str: str}    # node/edge totals
+  graph_clear(req: GraphDbReq)                     -> OkResult      # drops all nodes+edges
+  graph_node_purge_by_prop(req: GraphNodePurgeReq) -> i64           # deleted count
+  graph_edge_purge_by_prop(req: GraphEdgePurgeReq) -> i64           # deleted count
+}

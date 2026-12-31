@@ -1,0 +1,10 @@
+[
+["encryption_key", "both refuse a key of its own for a database; the text of Rust says that all is encrypted, which it is not"],
+["18446744073709551615\\}", "a number of seconds above i64: Rust refuses it as a wrong parameter, blood_db as a wrong command"],
+["vector_get .*\"(id\": 2|id\": 9)", "both refuse to read while vectors wait for a build; blood_db names the index"],
+["VEXISTS v 1", "after a removal Rust fails inside its library; blood_db answers"],
+["XADD s \\* a 1", "after the highest id there is Rust gives a lower one; blood_db refuses, as Redis"],
+["ADD_BATCH|ONTOLOGY.LOAD \"|VADD v 4 nope|VADDMULTI w nope", "both refuse the JSON; the words for what is wrong in it differ"],
+["redis_info|server_health|server_info|server_memory|perf_batch|server_compact", "version, sizes and times of the server itself"],
+["PINGxx", "Rust does not look whether a word ends where it says; blood_db closes the connection"]
+]

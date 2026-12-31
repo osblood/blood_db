@@ -1,0 +1,233 @@
+namespace commands
+
+@derive(std.Json)
+priv struct NodeJson { node_type: str, properties: std.json.Value = .Null }
+
+@derive(std.Json)
+priv struct EdgeJson { edge_type: str, r#from: u64, to: u64, properties: std.json.Value = .Null }
+
+priv fn graph_commands(mut g: graph_store.Graph, mut d: datatypes.Db, name: str, args: Vec<Vec<u8>>) -> Option<reply.Reply> needs { std.sys.Fs } fails { space.Broken, datatypes.Refused } {
+    if !name.starts_with("GRAPH.") { return .None }
+    let n = args.len()
+    let (least, what): (u64, str) = match name {
+        "GRAPH.NODE.ADD" | "GRAPH.NODE.FIND" | "GRAPH.EDGE.FIND" => (1, "<type>"),
+        "GRAPH.NODE.ADD_BATCH" | "GRAPH.EDGE.ADD_BATCH" | "GRAPH.ONTOLOGY.LOAD" => (1, "<json>"),
+        "GRAPH.NODE.GET" | "GRAPH.NODE.DEL" | "GRAPH.NEIGHBORS" => (1, "<node_id>"),
+        "GRAPH.EDGE.GET" | "GRAPH.EDGE.DEL" => (1, "<edge_id>"),
+        "GRAPH.NODE.SET" => (3, "<node_id> <key> <value>"),
+        "GRAPH.EDGE.SET" => (3, "<edge_id> <key> <value>"),
+        "GRAPH.EDGE.ADD" => (3, "<type> <from> <to>"),
+        "GRAPH.TRAVERSE" => (2, "<node_id> <direction>"),
+        "GRAPH.PATH" => (2, "<from> <to>"),
+        "GRAPH.NODE.PURGE_BY_PROP" | "GRAPH.EDGE.PURGE_BY_PROP" => (3, "<type> <prop_key> <prop_value>"),
+        "GRAPH.ONTOLOGY.LOADDEFAULT" | "GRAPH.ONTOLOGY.USE" | "GRAPH.ONTOLOGY.DELETE" => (1, "<name>"),
+        "GRAPH.ONTOLOGY.STRICT" => (1, "ON or OFF"),
+        "GRAPH.NODE.SCAN" | "GRAPH.EDGE.SCAN" | "GRAPH.NODE.COUNT" | "GRAPH.EDGE.COUNT" | "GRAPH.STATS" | "GRAPH.CLEAR" | "GRAPH.ONTOLOGY.GET" | "GRAPH.ONTOLOGY.LIST" => (0, ""),
+        _ => return .None,
+    }
+    if n < least { fail datatypes.refused("$name requires $what") }
+    let r = match name {
+        "GRAPH.NODE.ADD" => reply.int(g.add_nodes(mut d, [graph_store.NodeSpec { kind: word(args, 0), properties: properties_of(args, 1) }])?[0]),
+        "GRAPH.NODE.ADD_BATCH" => {
+            let specs = std.json.decode<Vec<NodeJson>>(word(args, 0)) catch { e => fail datatypes.refused("invalid JSON node batch: ${graph_store.json_fault(e)}") }
+            let nodes: Vec<graph_store.NodeSpec> = []
+            for s in specs { nodes.push(graph_store.NodeSpec { kind: s.node_type.clone(), properties: json_properties(s.properties, "node")? }) }
+            ids(g.add_nodes(mut d, nodes)?)
+        },
+        "GRAPH.NODE.GET" => flat(g.node(mut d, id_word(args, 0, "node_id")?)?),
+        "GRAPH.NODE.SET" => { g.set_node(mut d, id_word(args, 0, "node_id")?, word(args, 1), word(args, 2))?; reply.ok() },
+        "GRAPH.NODE.DEL" => reply.int(g.delete_node(mut d, id_word(args, 0, "node_id")?)?),
+        "GRAPH.NODE.FIND" => { let f = find_wish(args)?; ids(g.find_nodes(mut d, word(args, 0), f.filter, f.limit)?) },
+        "GRAPH.NODE.COUNT" => reply.int(g.count_nodes(mut d, optional(args, 0))?),
+        "GRAPH.NODE.SCAN" => { let (c, k) = page_wish(name, args)?; let (rows, next) = g.scan_nodes(mut d, c, k)?; rows_reply(rows, next) },
+        "GRAPH.NODE.PURGE_BY_PROP" => reply.int(g.purge_nodes(mut d, word(args, 0), word(args, 1), word(args, 2))?),
+        "GRAPH.EDGE.ADD" => {
+            let e = graph_store.EdgeSpec { kind: word(args, 0), from_node: id_word(args, 1, "from_node_id")?, to_node: id_word(args, 2, "to_node_id")?, properties: properties_of(args, 3) }
+            reply.int(g.add_edges(mut d, [e])?[0])
+        },
+        "GRAPH.EDGE.ADD_BATCH" => {
+            let specs = std.json.decode<Vec<EdgeJson>>(word(args, 0)) catch { e => fail datatypes.refused("invalid JSON edge batch: ${graph_store.json_fault(e)}") }
+            let edges: Vec<graph_store.EdgeSpec> = []
+            for s in specs { edges.push(graph_store.EdgeSpec { kind: s.edge_type.clone(), from_node: s.r#from, to_node: s.to, properties: json_properties(s.properties, "edge")? }) }
+            ids(g.add_edges(mut d, edges)?)
+        },
+        "GRAPH.EDGE.GET" => flat(g.edge(mut d, id_word(args, 0, "edge_id")?)?),
+        "GRAPH.EDGE.SET" => { g.set_edge(mut d, id_word(args, 0, "edge_id")?, word(args, 1), word(args, 2))?; reply.ok() },
+        "GRAPH.EDGE.DEL" => { g.delete_edge(mut d, id_word(args, 0, "edge_id")?)?; reply.ok() },
+        "GRAPH.EDGE.FIND" => { let f = find_wish(args)?; ids(g.find_edges(mut d, word(args, 0), f.from_node, f.to_node, f.filter, f.limit)?) },
+        "GRAPH.EDGE.COUNT" => reply.int(g.count_edges(mut d, optional(args, 0))?),
+        "GRAPH.EDGE.SCAN" => { let (c, k) = page_wish(name, args)?; let (rows, next) = g.scan_edges(mut d, c, k)?; rows_reply(rows, next) },
+        "GRAPH.EDGE.PURGE_BY_PROP" => reply.int(g.purge_edges(mut d, word(args, 0), word(args, 1), word(args, 2))?),
+        "GRAPH.NEIGHBORS" => {
+            let node = id_word(args, 0, "node_id")?
+            let way = graph_store.Direction.Both
+            for i in 1..n { match upper(args, i) { "OUT" => way = graph_store.Direction.Out, "IN" => way = graph_store.Direction.In, "BOTH" => way = graph_store.Direction.Both, _ => () } }
+            ids(g.neighbors(mut d, node, .Some(way), option_word(args, 1, "TYPE"), option_number(args, 1, "LIMIT", 0))?)
+        },
+        "GRAPH.TRAVERSE" => {
+            let depth = option_number(args, 2, "DEPTH", 3)
+            let steps = g.traverse(mut d, id_word(args, 0, "node_id")?, graph_store.direction_of(word(args, 1).lower()), option_word(args, 2, "TYPE"), depth.to_u32(), option_number(args, 2, "LIMIT", 0))?
+            reply.Reply.Array { items: [reply.Reply.Array { items: [reply.int(s.node), reply.int(s.depth.to_u64()), reply.int(s.edge)] } for s in steps] }
+        },
+        "GRAPH.PATH" => {
+            let (a, z) = (id_word(args, 0, "from_node_id")?, id_word(args, 1, "to_node_id")?)
+            let p = g.path(mut d, a, z, option_word(args, 2, "TYPE"), option_number(args, 2, "MAXDEPTH", 10).to_u32())?
+            reply.Reply.Array { items: [reply.text("nodes"), ids(p.nodes), reply.text("edges"), ids(p.edges), reply.text("length"), reply.int(p.edges.len())] }
+        },
+        "GRAPH.STATS" => {
+            let s = g.stats(mut d)?
+            reply.Reply.Array { items: [
+                reply.text("node_count"), reply.int(s.nodes), reply.text("edge_count"), reply.int(s.edges), reply.text("ontology"), reply.text(s.ontology),
+                reply.text("concept_types"), texts(s.concepts), reply.text("edge_types"), texts(s.edge_types),
+                reply.text("graph_node_types"), texts(s.node_types_used), reply.text("graph_edge_types"), texts(s.edge_types_used),
+            ] }
+        },
+        "GRAPH.CLEAR" => { g.clear(mut d)?; reply.ok() },
+        "GRAPH.ONTOLOGY.LOAD" => reply.Reply.Simple { text: "OK (loaded '${g.load_ontology(mut d, word(args, 0))?}')" },
+        "GRAPH.ONTOLOGY.LOADDEFAULT" => reply.Reply.Simple { text: "OK (loaded default '${g.load_default(mut d, word(args, 0))?}')" },
+        "GRAPH.ONTOLOGY.USE" => { g.use_ontology(mut d, word(args, 0))?; reply.ok() },
+        "GRAPH.ONTOLOGY.GET" => reply.text(g.ontology(mut d, optional(args, 0) ?? "")?),
+        "GRAPH.ONTOLOGY.LIST" => texts(g.ontologies(mut d)?),
+        "GRAPH.ONTOLOGY.DELETE" => { g.delete_ontology(mut d, word(args, 0))?; reply.ok() },
+        _ => {
+            match upper(args, 0) {
+                "ON" | "1" | "TRUE" => g.set_strict(true),
+                "OFF" | "0" | "FALSE" => g.set_strict(false),
+                _ => fail datatypes.refused("GRAPH.ONTOLOGY.STRICT requires ON or OFF"),
+            }
+            reply.ok()
+        },
+    }
+    .Some(r)
+}
+
+priv fn ids(all: Vec<u64>) -> reply.Reply { reply.Reply.Array { items: [reply.int(i) for i in all] } }
+priv fn texts(all: Vec<str>) -> reply.Reply { reply.Reply.Array { items: [reply.text(s) for s in all] } }
+
+priv fn flat(all: Vec<graph_store.Property>) -> reply.Reply {
+    let items: Vec<reply.Reply> = []
+    for p in all { items.push(reply.text(p.key)); items.push(reply.text(p.value)) }
+    reply.Reply.Array { items }
+}
+
+priv fn rows_reply(rows: Vec<graph_store.Row>, next: u64) -> reply.Reply {
+    let all: Vec<reply.Reply> = []
+    for r in rows {
+        let items: Vec<reply.Reply> = [reply.int(r.id)]
+        for p in r.properties { items.push(reply.text(p.key)); items.push(reply.text(p.value)) }
+        all.push(reply.Reply.Array { items })
+    }
+    reply.Reply.Array { items: [reply.int(next), reply.Reply.Array { items: all }] }
+}
+
+priv fn id_word(args: Vec<Vec<u8>>, i: u64, what: str) -> u64 fails { datatypes.Refused } {
+    let Some(id) = numbers.natural_of(word(args, i)) else { fail datatypes.refused("invalid $what") }
+    id
+}
+
+priv fn optional(args: Vec<Vec<u8>>, i: u64) -> Option<str> { if i < args.len() { .Some(word(args, i)) } else { .None } }
+
+/// The word after `option`; the last one counts.
+priv fn option_word(args: Vec<Vec<u8>>, from: u64, option: str) -> Option<str> {
+    let found: Option<str> = .None
+    let i = from
+    while i + 1 < args.len() {
+        if upper(args, i) == option { found = .Some(word(args, i + 1)); i += 2 } else { i += 1 }
+    }
+    found
+}
+
+priv fn option_number(args: Vec<Vec<u8>>, from: u64, option: str, default: u64) -> u64 {
+    let Some(w) = option_word(args, from, option) else { return default }
+    let n = numbers.natural_of(w) ?? default
+    if n > 0xffff_ffff { default } else { n }
+}
+
+/// Keys and values in turn, with or without the word PROP in front.
+priv fn properties_of(args: Vec<Vec<u8>>, from: u64) -> Vec<graph_store.Property> {
+    let all: Vec<graph_store.Property> = []
+    let i = from
+    let said = false
+    while i + 1 < args.len() {
+        if !said && upper(args, i) == "PROP" { said = true; i += 1; continue }
+        all.push(graph_store.Property { key: word(args, i), value: word(args, i + 1) })
+        i += 2
+    }
+    all
+}
+
+priv fn json_properties(v: std.json.Value, what: str) -> Vec<graph_store.Property> fails { datatypes.Refused } {
+    match v {
+        .Null => [],
+        .Object { keys, values } => {
+            let all: Vec<graph_store.Property> = []
+            for i in 0..keys.len() {
+                match values[i] {
+                    .Str { value } => all.push(graph_store.Property { key: keys[i].clone(), value: value.clone() }),
+                    _ => fail datatypes.refused("invalid JSON $what batch: the value of property `${keys[i]}` is no text"),
+                }
+            }
+            all
+        },
+        _ => fail datatypes.refused("invalid JSON $what batch: `properties` is no object"),
+    }
+}
+
+priv fn page_wish(name: str, args: Vec<Vec<u8>>) -> (u64, u64) fails { datatypes.Refused } {
+    let (cursor, count): (u64, u64) = (0, 0)
+    let i: u64 = 0
+    while i < args.len() {
+        let option = upper(args, i)
+        if option != "CURSOR" && option != "COUNT" { fail datatypes.refused("$name got unexpected argument '${word(args, i)}'") }
+        if i + 1 >= args.len() { fail datatypes.refused("$name $option requires a value") }
+        let Some(n) = numbers.natural_of(word(args, i + 1)) else { fail datatypes.refused("$name $option must be a non-negative integer") }
+        if option == "CURSOR" { cursor = n } else { count = n }
+        i += 2
+    }
+    (cursor, count)
+}
+
+priv struct FindWish { priv from_node: Option<u64>, priv to_node: Option<u64>, priv filter: Option<graph_store.Filter>, priv limit: u64 }
+
+/// FROM, TO, PROP and LIMIT of the FIND commands. Another word is passed over.
+priv fn find_wish(args: Vec<Vec<u8>>) -> FindWish fails { datatypes.Refused } {
+    let w = FindWish { from_node: .None, to_node: .None, filter: .None, limit: 0 }
+    let i: u64 = 1
+    while i < args.len() {
+        let option = upper(args, i)
+        if option == "PROP" {
+            let (f, used) = filter_of(args, i + 1)?
+            w.filter = .Some(f)
+            i += 1 + used
+        } else if i + 1 < args.len() && (option == "FROM" || option == "TO" || option == "LIMIT") {
+            let n = numbers.natural_of(word(args, i + 1))
+            if option == "FROM" { w.from_node = n } else if option == "TO" { w.to_node = n } else { w.limit = n ?? 0 }
+            i += 2
+        } else { i += 1 }
+    }
+    w
+}
+
+/// Between a key and a value: whatever the value is, also `GT`. For programs; a person writes only the two.
+pub const SAME: str = "\u{1}="
+
+/// `key value`, `key GT 5` or `key BETWEEN 1 9` from word `i` on, and how many words that is.
+pub fn filter_of(args: Vec<Vec<u8>>, i: u64) -> (graph_store.Filter, u64) fails { datatypes.Refused } {
+    let left = args.len() - i
+    if left < 2 { fail datatypes.refused("PROP requires <key> <value>, <key> <OP> <value>, or <key> BETWEEN <lo> <hi>") }
+    let key = word(args, i)
+    let op = upper(args, i + 1)
+    if op == SAME && left > 2 { return (graph_store.Filter.Same { key, value: word(args, i + 2) }, 3) }
+    if op == "BETWEEN" {
+        if left < 4 { fail datatypes.refused("PROP BETWEEN requires <lo> <hi>") }
+        let Some(low) = graph_store.number_of(word(args, i + 2)) else { fail datatypes.refused("PROP BETWEEN <lo> must be an i32, got '${word(args, i + 2)}'") }
+        let Some(high) = graph_store.number_of(word(args, i + 3)) else { fail datatypes.refused("PROP BETWEEN <hi> must be an i32, got '${word(args, i + 3)}'") }
+        return (graph_store.Filter.Between { key, low, high }, 4)
+    }
+    if graph_store.compare_of(op) is .Some(how) {
+        if left < 3 { fail datatypes.refused("PROP $op requires a value") }
+        let Some(to) = graph_store.number_of(word(args, i + 2)) else { fail datatypes.refused("PROP $op <value> must be an i32, got '${word(args, i + 2)}'") }
+        return (graph_store.Filter.Number { key, how, to }, 3)
+    }
+    (graph_store.Filter.Same { key, value: word(args, i + 1) }, 2)
+}

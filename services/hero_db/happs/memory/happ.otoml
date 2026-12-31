@@ -1,0 +1,20 @@
+O:
+format = "hero.happ/1"
+name   = "memory"
+id     = "hero.memory"
+title  = "Memory"
+line   = "Your Hero's knowledge base, documents and memories."
+stage  = "production"
+entry  = "views/main.hview"
+icon   = "history"
+group  = "Platform"
+
+[needs]
+services = ["hero_db", "hero_memory", "hero_router", "hero_proc"]
+rpc      = ["hero_memory.corpus.*", "hero_memory.doctree.*", "hero_memory.embed.*", "hero_memory.index.*", "hero_memory.jobs.*", "hero_memory.logs.*", "hero_memory.memory.*", "hero_memory.ontology.*", "hero_memory.qa.*", "hero_memory.registry.*", "hero_memory.search.*", "hero_memory.settings.*", "hero_memory.stats.*", "hero_memory.system.*", "hero_memory.vectors.*", "hero_memory.workspace.*", "hero_router.remoting.*", "hero_proc.jobs.service_restart", "hero_proc.jobs.service_status"]
+streams  = []
+store_mb = 2
+
+[limits]
+memory_mb      = 128
+fuel_per_event = 6000000000

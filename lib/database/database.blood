@@ -1,0 +1,177 @@
+/// One database: keys with their data, a graph and vector indexes in one folder.
+///
+/// ```text
+/// <dir>/format     how large values are kept; chosen when the database is made
+/// <dir>/data       keys and the graph
+/// <dir>/vectors    the vector indexes
+/// ```
+///
+/// All of it may be called from many tasks at once. The commands on data go one after the other; searches and builds of
+/// vectors hold nobody up.
+namespace database
+
+priv linear struct Data { priv dbs: Vec<datatypes.Db>, priv graph: graph_store.Graph, priv options: space.Options }
+
+pub struct Database {
+    priv dir: str
+    priv data: std.sync.Mutex<Data>
+    priv vectors: vectors.Vectors
+}
+
+priv fn trouble(e: std.sys.IoError, what: str) -> space.Broken { space.Broken { text: "$what: $e" } }
+
+/// How the database in `dir` keeps large values. The wish counts only for a new one.
+priv fn format_of(dir: str, separate: bool) -> bool needs { std.sys.Fs } fails { space.Broken } {
+    let file = "$dir/format"
+    if (try std.sys.Fs.read(file)) is .Ok(b) { return std.text.trim(std.bytes.to_str(b.view_of()) ?? "") != "none" }
+    std.sys.Fs.make_dir_all(dir) catch { e => fail trouble(e, dir) }
+    std.sys.Fs.write(file, std.bytes.of_str(if separate { "native\n" } else { "none\n" })) catch { e => fail trouble(e, file) }
+    separate
+}
+
+/// Opens the database in `dir`, and makes it when there is none. `seed`: for what is drawn by chance.
+pub fn Database.open(dir: str, options: space.Options, seed: u64) -> Database needs { std.sys.Fs } fails { space.Broken } {
+    let options = space.Options { window: options.window, separate: format_of(dir, options.separate)? }
+    // Left by a flush that was cut off.
+    let _ = try std.sys.Fs.remove_tree("$dir/old")
+    let rows = space.Space.open("$dir/vectors", options)?
+    let own = vectors.Vectors.open(move rows)?
+    let data = space.Space.open("$dir/data", options) catch { e => { vectors.Vectors.close_quiet(move own); fail e } }
+    let dbs: Vec<datatypes.Db> = std.Vec.new_linear()
+    dbs.push_linear(datatypes.Db.new(move data, seed))
+    Database { dir: dir.clone(), data: std.sync.Mutex.new(Data { dbs: move dbs, graph: graph_store.Graph.new(), options }), vectors: move own }
+}
+
+/// Puts everything on the disk and closes.
+pub fn Database.close(move d: Database) needs { std.sys.Fs } fails { space.Broken } {
+    let Database { data, vectors: own, .. } = move d
+    let Data { dbs, .. } = std.sync.Mutex.into_inner(move data)
+    let fault: Option<space.Broken> = .None
+    for db in move dbs {
+        let s = datatypes.Db.into_space(move db)
+        space.Space.close(move s) catch { e => fault = .Some(e) }
+    }
+    vectors.Vectors.close(move own)?
+    if fault is .Some(e) { fail space.Broken { text: e.text.clone() } }
+}
+
+pub fn Database.close_quiet(move d: Database) needs { std.sys.Fs } { Database.close(move d) catch { _ => () } }
+
+pub fn Database.dir(d: Database) -> str { d.dir.clone() }
+
+/// Runs one command: its name and its arguments. `now`: milliseconds since 1970. None: no such command.
+pub fn Database.run(d: Database, words: Vec<Vec<u8>>, now: u64) -> Option<reply.Reply> needs { std.sys.Fs, std.tasks.Tasks } {
+    if commands.run_vector(d.vectors, words, now) is .Some(r) { return .Some(r) }
+    d.data.with { mut s =>
+        if s.dbs.is_empty_linear() { return .Some(reply.Reply.Failure { text: "ERR storage error: the database is closed" }) }
+        if commands.run(mut s.dbs[0], mut s.graph, words, now) is .Some(r) { return .Some(r) }
+        upkeep(mut s, d.dir, words, now)
+    }
+}
+
+
+/// The commands on a database as a whole.
+priv fn upkeep(mut s: Data, dir: str, words: Vec<Vec<u8>>, now: u64) -> Option<reply.Reply> needs { std.sys.Fs } {
+    let name = (std.bytes.to_str(words[0].view_of()) ?? "").upper()
+    match name {
+        "FLUSHDB" => .Some(done(try flush_all(mut s, dir), "ERR storage error: ")),
+        "CHECKPOINT" => .Some(done(try s.dbs[0].with_space({ mut p => p.sync()? }), "ERR checkpoint failed: ")),
+        "COMPACT" => {
+            let before = folder_size(dir)
+            let r: Result<(), space.Broken> = try s.dbs[0].with_space({ mut p => { p.compact()?; p.tidy()? } })
+            if r is .Err(e) { return .Some(reply.Reply.Failure { text: "ERR compact failed: ${e.text}" }) }
+            let after = folder_size(dir)
+            .Some(reply.text("OK compacted $before -> $after bytes (saved ${if before > after { before - after } else { 0 }})"))
+        },
+        "DEBUG" => .Some(debug(mut s, words, now)),
+        _ => .None,
+    }
+}
+
+priv fn done(r: Result<(), space.Broken>, what: str) -> reply.Reply {
+    match r { .Ok(_) => reply.ok(), .Err(e) => reply.Reply.Failure { text: "$what${e.text}" } }
+}
+
+/// Everything but the vectors goes: new files in the place of the old ones, so it takes as long with one key as with
+/// a million.
+priv fn flush_all(mut s: Data, dir: str) needs { std.sys.Fs } fails { space.Broken } {
+    let db = s.dbs.pop_linear() catch { _ => fail space.Broken { text: "the database is closed" } }
+    space.Space.close(datatypes.Db.into_space(move db))?
+    std.sys.Fs.rename("$dir/data", "$dir/old") catch { e => fail trouble(e, dir) }
+    s.dbs.push_linear(datatypes.Db.new(space.Space.open("$dir/data", s.options)?, 1))
+    s.graph = graph_store.Graph.new()
+    std.sys.Fs.remove_tree("$dir/old") catch { e => fail trouble(e, dir) }
+}
+
+priv const FAMILIES: [str; 6] = ["string", "hash", "list", "set", "zset", "stream"]
+
+priv fn debug(mut s: Data, words: Vec<Vec<u8>>, now: u64) -> reply.Reply needs { std.sys.Fs } {
+    if words.len() < 2 { return reply.error("ERR wrong number of arguments for 'DEBUG' command") }
+    let what = std.bytes.to_str(words[1].view_of()) ?? ""
+    match what.upper() {
+        "OBJECT" => reply.text("Value at:0x0 refcount:1 encoding:raw serializedlength:1 lru:0 lru_seconds_idle:0"),
+        "SLEEP" => reply.ok(),
+        "FAMILIES" => {
+            if words.len() < 3 { return reply.error("ERR wrong number of arguments for 'DEBUG FAMILIES' command") }
+            match try held(mut s, words[2].view_of(), now) {
+                .Ok(.Some(f)) => reply.Reply.Array { items: [reply.text(f)] },
+                .Ok(.None) => reply.Reply.Array { items: [] },
+                .Err(e) => reply.Reply.Failure { text: "ERR storage error: ${e.text}" },
+            }
+        },
+        "RECLAIM" => {
+            if words.len() < 4 { return reply.error("ERR wrong number of arguments for 'DEBUG RECLAIM' command. Usage: DEBUG RECLAIM <key> <datatype>") }
+            let key = std.bytes.to_str(words[2].view_of()) ?? ""
+            let kind = std.bytes.to_str(words[3].view_of()) ?? ""
+            let known = false
+            for f in FAMILIES { if f == kind { known = true } }
+            if !known { return reply.error("ERR unknown datatype '$kind' — expected one of: string, hash, list, set, zset, stream") }
+            let has = held(mut s, words[2].view_of(), now) catch { e => return reply.Reply.Failure { text: "ERR storage error: ${e.text}" } }
+            if has != Option.Some(kind.clone()) { return reply.error("ERR key '$key' holds no $kind — DEBUG FAMILIES lists what it does hold") }
+            commands.run(mut s.dbs[0], mut s.graph, [std.bytes.of_str("DEL"), words[2].clone()], now) ?? reply.ok()
+            reply.ok()
+        },
+        _ => reply.error("ERR unknown DEBUG subcommand '$what'"),
+    }
+}
+
+/// Which type of data the key has. One at most, here.
+priv fn held(mut s: Data, key: [u8], now: u64) -> Option<str> needs { std.sys.Fs } fails { space.Broken } {
+    s.dbs[0].begin(now)
+    match s.dbs[0].family(key)? { .Some(f) => .Some(f.word()), .None => .None }
+}
+
+// ---- upkeep by the service
+
+/// Puts on the disk what has waited its time.
+pub fn Database.flush(d: Database, now: u64) needs { std.sys.Fs } fails { space.Broken } {
+    d.data.with { mut s => for i in 0..s.dbs.len_linear() { s.dbs[i].with_space({ mut p => if p.is_due(now) { p.sync()? } })? } }
+    d.vectors.flush(now)?
+}
+
+/// Throws away at most `most` keys whose time is over, and says how many.
+pub fn Database.sweep(d: Database, most: u64, now: u64) -> u64 needs { std.sys.Fs } fails { space.Broken } {
+    d.data.with { mut s =>
+        if s.dbs.is_empty_linear() { return 0 }
+        s.dbs[0].begin(now)
+        let n = s.dbs[0].sweep(most)?
+        s.dbs[0].commit()?
+        n
+    }
+}
+
+/// The store failed in a way that only a new start repairs.
+pub fn Database.is_broken(d: Database) -> bool {
+    d.data.with { mut s => s.dbs.is_empty_linear() || s.dbs[0].with_space({ mut p => p.is_broken() }) } || d.vectors.is_broken()
+}
+
+/// The bytes in the files of a folder and below.
+pub fn folder_size(dir: str) -> u64 needs { std.sys.Fs } {
+    let sum: u64 = 0
+    let all = std.sys.Fs.list(dir) catch { _ => return 0 }
+    for e in all {
+        let path = "$dir/${e.name}"
+        if e.kind is .Dir { sum += folder_size(path) } else if (try std.sys.Fs.stat(path)) is .Ok(st) { sum += st.len }
+    }
+    sum
+}

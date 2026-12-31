@@ -1,0 +1,195 @@
+namespace reply
+
+/// What a command answers. `Error` is a refusal, `Failure` something that went wrong in the server itself.
+pub enum Reply {
+    Simple { text: str },
+    Error { text: str },
+    Failure { text: str },
+    Int { n: i64 },
+    Bulk { bytes: Vec<u8> },
+    Null,
+    Array { items: Vec<Reply> },
+    NullArray,
+    /// Fields and values in turn.
+    Map { items: Vec<Reply> },
+    NullMap,
+    Double { x: f64 },
+}
+
+pub fn ok() -> Reply { Reply.Simple { text: "OK" } }
+pub fn text(s: str) -> Reply { Reply.Bulk { bytes: std.bytes.of_str(s) } }
+pub fn int(n: u64) -> Reply { Reply.Int { n: n.to_i64() } }
+pub fn flag(b: bool) -> Reply { Reply.Int { n: if b { 1 } else { 0 } } }
+pub fn bulk(move bytes: Vec<u8>) -> Reply { Reply.Bulk { bytes } }
+pub fn maybe(move bytes: Option<Vec<u8>>) -> Reply { match move bytes { .Some(b) => Reply.Bulk { bytes: b }, .None => Reply.Null } }
+pub fn list(move all: Vec<Vec<u8>>) -> Reply { Reply.Array { items: [Reply.Bulk { bytes: b } for b in move all] } }
+pub fn error(s: str) -> Reply { Reply.Error { text: s.clone() } }
+
+pub fn is_error(r: Reply) -> bool { match r { .Error { .. } | .Failure { .. } => true, _ => false } }
+
+// ---------------------------------------------------------------- on the wire
+
+priv const DEEPEST: u64 = 128
+
+priv fn push_part(mut out: std.bytes.Bytes, tag: u8, part: [u8]) {
+    out.push_byte(tag)
+    out.push_u32_le(part.len.to_u32())
+    out.push_bytes(part)
+}
+
+pub fn push(mut out: std.bytes.Bytes, r: Reply) {
+    match r {
+        .Simple { text } => push_part(mut out, 0, std.bytes.of_str(text).view_of()),
+        .Error { text } => push_part(mut out, 1, std.bytes.of_str(text).view_of()),
+        .Failure { text } => push_part(mut out, 2, std.bytes.of_str(text).view_of()),
+        .Int { n } => { out.push_byte(3); out.push_u64_le(n.to_u64()) },
+        .Bulk { bytes } => push_part(mut out, 4, bytes.view_of()),
+        .Null => out.push_byte(5),
+        .Array { items } => {
+            out.push_byte(6)
+            out.push_u32_le(items.len().to_u32())
+            for i in items { push(mut out, i) }
+        },
+        .NullArray => out.push_byte(7),
+        .Map { items } => {
+            out.push_byte(8)
+            out.push_u32_le((items.len() / 2).to_u32())
+            for i in items { push(mut out, i) }
+        },
+        .NullMap => out.push_byte(9),
+        .Double { x } => { out.push_byte(10); out.push_u64_le(std.f64.to_bits(x)) },
+    }
+}
+
+pub fn encode(r: Reply) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    push(mut out, r)
+    out.into_vec()
+}
+
+/// None: these bytes are no answer.
+pub fn decode(b: [u8]) -> Option<Reply> {
+    let at: u64 = 0
+    let r = read(b, mut at, 0)
+    if at == b.len { r } else { .None }
+}
+
+priv fn length(b: [u8], mut at: u64) -> Option<u64> {
+    if at + 4 > b.len { return .None }
+    at += 4
+    .Some(std.bytes.load_u32_le(b, at - 4).to_u64())
+}
+
+priv fn part(b: [u8], mut at: u64) -> Option<Vec<u8>> {
+    let Some(n) = length(b, mut at) else { return .None }
+    if n > b.len - at { return .None }
+    at += n
+    .Some(b[at - n..at].to_vec())
+}
+
+priv fn words(b: [u8], mut at: u64) -> Option<str> {
+    let Some(p) = part(b, mut at) else { return .None }
+    let s: Option<str> = try std.bytes.to_str(p.view_of())
+    s
+}
+
+priv fn several(b: [u8], mut at: u64, n: u64, depth: u64) -> Option<Vec<Reply>> {
+    let items: Vec<Reply> = []
+    for _ in 0..n {
+        let Some(r) = read(b, mut at, depth + 1) else { return .None }
+        items.push(r)
+    }
+    .Some(items)
+}
+
+priv fn read(b: [u8], mut at: u64, depth: u64) -> Option<Reply> {
+    if at >= b.len || depth > DEEPEST { return .None }
+    let tag = b[at]
+    at += 1
+    match tag {
+        0 => { let Some(text) = words(b, mut at) else { return .None }; .Some(Reply.Simple { text }) },
+        1 => { let Some(text) = words(b, mut at) else { return .None }; .Some(Reply.Error { text }) },
+        2 => { let Some(text) = words(b, mut at) else { return .None }; .Some(Reply.Failure { text }) },
+        3 | 10 => {
+            if at + 8 > b.len { return .None }
+            at += 8
+            let bits = std.bytes.load_u64_le(b, at - 8)
+            .Some(if tag == 3 { Reply.Int { n: bits.to_i64() } } else { Reply.Double { x: std.f64.from_bits(bits) } })
+        },
+        4 => { let Some(bytes) = part(b, mut at) else { return .None }; .Some(Reply.Bulk { bytes }) },
+        5 => .Some(Reply.Null),
+        6 => { let Some(n) = length(b, mut at) else { return .None }; let Some(items) = several(b, mut at, n, depth) else { return .None }; .Some(Reply.Array { items }) },
+        7 => .Some(Reply.NullArray),
+        8 => { let Some(n) = length(b, mut at) else { return .None }; let Some(items) = several(b, mut at, n * 2, depth) else { return .None }; .Some(Reply.Map { items }) },
+        9 => .Some(Reply.NullMap),
+        _ => .None,
+    }
+}
+
+// ---------------------------------------------------------------- for a person, and as JSON
+
+priv fn readable(b: Vec<u8>) -> Result<str, str> {
+    let s: Option<str> = try std.bytes.to_str(b.view_of())
+    match s { .Some(t) => .Ok(t), .None => .Err("(binary ${b.len()} bytes)") }
+}
+
+pub fn display(r: Reply) -> str {
+    match r {
+        .Simple { text } => text.clone(),
+        .Error { text } | .Failure { text } => "(error) $text",
+        .Int { n } => "(integer) $n",
+        .Bulk { bytes } => match readable(bytes) { .Ok(s) => "\"$s\"", .Err(s) => s },
+        .Null => "(nil)",
+        .Double { x } => "(double) ${numbers.float_text(x)}",
+        .NullArray | .NullMap => "(empty array)",
+        .Array { items } | .Map { items } => {
+            if items.is_empty() { return "(empty array)" }
+            std.text.join(["${i + 1}) ${display(items[i])}" for i in 0..items.len()], "\n")
+        },
+    }
+}
+
+/// The answer as JSON. A map becomes a list with fields and values in turn.
+pub fn json(r: Reply) -> str {
+    match r {
+        .Simple { text } => quoted(text),
+        .Error { text } | .Failure { text } => "{\"error\":${quoted(text)}}",
+        .Int { n } => "$n",
+        .Bulk { bytes } => match readable(bytes) { .Ok(s) => quoted(s), .Err(s) => quoted(s) },
+        .Null => "null",
+        .Double { x } => if std.f64.is_finite(x) { json_number(x) } else { quoted(numbers.float_text(x)) },
+        .NullArray | .NullMap => "[]",
+        .Array { items } | .Map { items } => "[${std.text.join([json(i) for i in items], ",")}]",
+    }
+}
+
+/// Words with quotes around them, as in JSON.
+pub fn quoted(s: str) -> str {
+    let out = std.bytes.Bytes.new()
+    std.json.push_str(mut out, s)
+    std.bytes.to_str(out.view_of()) ?? "\"\""
+}
+
+priv fn json_number(x: f64) -> str {
+    let s: str = ""
+    std.text.push_f64_shortest(mut s, x)
+    s
+}
+
+// ---------------------------------------------------------------- a line as a command
+
+/// The words of a line. Between quotes, `'` or `"`, a space belongs to the word. A word of nothing is left out.
+pub fn split(line: str) -> Vec<str> {
+    let words: Vec<str> = []
+    let word: str = ""
+    let single = false
+    let double = false
+    for c in std.text.chars(line) {
+        if c == '\'' && !double { single = !single }
+        else if c == '"' && !single { double = !double }
+        else if (c == ' ' || c == '\t') && !single && !double { if word.len() > 0 { words.push(word); word = "" } }
+        else { std.text.push_char(mut word, c) }
+    }
+    if word.len() > 0 { words.push(word) }
+    words
+}

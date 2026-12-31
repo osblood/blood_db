@@ -1,0 +1,91 @@
+/// Patterns of names, as Redis has them: `*`, `?`, `[a-z]`, `[^a]` and `\` before a character that stands for itself.
+/// They go by characters, not bytes.
+namespace datatypes
+
+@inline
+priv fn width(b: u8) -> u64 { if b < 0x80 { 1 } else if b >= 0xf0 { 4 } else if b >= 0xe0 { 3 } else if b >= 0xc0 { 2 } else { 1 } }
+
+/// The bytes of the character at `at`.
+@inline
+priv fn char_at(d: [u8], at: u64) -> [u8] from { d } {
+    let end = at + width(d[at])
+    d[at..if end > d.len { d.len } else { end }]
+}
+
+pub fn glob_match(pattern: [u8], text: [u8]) -> bool {
+    let p: u64 = 0
+    let t: u64 = 0
+    // Where to go on after the last `*` when what follows it does not fit.
+    let star = false
+    let star_p: u64 = 0
+    let star_t: u64 = 0
+    while t < text.len {
+        let here = char_at(text, t)
+        let fits = false
+        if p < pattern.len {
+            let c = pattern[p]
+            if c == '*' {
+                while p < pattern.len && pattern[p] == '*' { p += 1 }
+                // Nothing comes after it: all the rest fits.
+                if p == pattern.len { return true }
+                star = true
+                star_p = p
+                star_t = t
+                continue
+            }
+            if c == '?' { p += 1; fits = true }
+            else if c == '[' {
+                match class_at(pattern, p, here) {
+                    .Some((yes, next)) => if yes { p = next; fits = true },
+                    // A `[` that nothing closes stands for itself.
+                    .None => if here[0] == '[' { p += 1; fits = true },
+                }
+            } else {
+                let from = if c == '\\' && p + 1 < pattern.len { p + 1 } else { p }
+                let want = char_at(pattern, from)
+                if std.bytes.eq(want, here) { p = from + want.len; fits = true }
+            }
+        }
+        if fits { t += here.len; continue }
+        if !star { return false }
+        star_t += width(text[star_t])
+        p = star_p
+        t = star_t
+    }
+    while p < pattern.len && pattern[p] == '*' { p += 1 }
+    p == pattern.len
+}
+
+/// Whether the class that begins at `at` has the character, and where the pattern goes on.
+priv fn class_at(p: [u8], at: u64, c: [u8]) -> Option<(bool, u64)> {
+    let i = at + 1
+    let negate = i < p.len && (p[i] == '^' || p[i] == '!')
+    if negate { i += 1 }
+    let found = false
+    let first = true
+    while i < p.len {
+        if p[i] == ']' && !first { return .Some((found != negate, i + 1)) }
+        first = false
+        if p[i] == '\\' && i + 1 < p.len {
+            let one = char_at(p, i + 1)
+            if std.bytes.eq(one, c) { found = true }
+            i += 1 + one.len
+            continue
+        }
+        let low = char_at(p, i)
+        let dash = i + low.len
+        if dash + 1 < p.len && p[dash] == '-' && p[dash + 1] != ']' {
+            let high = char_at(p, dash + 1)
+            // Characters sort as their bytes do.
+            let up = !(std.bytes.cmp(high, low) is .Less)
+            let from = if up { low } else { high }
+            let to = if up { high } else { low }
+            if !(std.bytes.cmp(c, from) is .Less) && !(std.bytes.cmp(c, to) is .Greater) { found = true }
+            i = dash + 1 + high.len
+            continue
+        }
+        if std.bytes.eq(low, c) { found = true }
+        i += low.len
+    }
+    .None
+}

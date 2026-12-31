@@ -1,0 +1,118 @@
+namespace datatypes
+
+pub struct Pair { pub field: Vec<u8>, pub value: Vec<u8> }
+
+/// Writes fields. Says how many of them are new.
+pub fn Db.hset(mut d: Db, key: [u8], pairs: Vec<Pair>) -> u64 needs { std.sys.Fs } fails { space.Broken, Refused } {
+    let head = claim(mut d, key, .Hash)?
+    let under_key = under('H', key)
+    let new: u64 = 0
+    for p in pairs {
+        let row = joined(under_key, p.field.view_of())
+        if !(d.space.has(row.view_of())?) { new += 1 }
+        d.space.put(row.view_of(), p.value.view_of())?
+    }
+    if new > 0 || head.fresh {
+        head.n[0] += new
+        settle(mut d, key, head)?
+    }
+    new
+}
+
+/// Writes a field that is not there yet. False: it is.
+pub fn Db.hset_new(mut d: Db, key: [u8], field: [u8], value: [u8]) -> bool needs { std.sys.Fs } fails { space.Broken, Refused } {
+    let head = claim(mut d, key, .Hash)?
+    let row = joined(under('H', key), field)
+    if d.space.has(row.view_of())? { return false }
+    d.space.put(row.view_of(), value)?
+    head.n[0] += 1
+    settle(mut d, key, head)?
+    true
+}
+
+pub fn Db.hget(mut d: Db, key: [u8], field: [u8]) -> Option<Vec<u8>> needs { std.sys.Fs } fails { space.Broken, Refused } {
+    if expect(mut d, key, .Hash)? is .None { return .None }
+    d.space.get(joined(under('H', key), field).view_of())?
+}
+
+pub fn Db.hmget(mut d: Db, key: [u8], fields: Vec<Vec<u8>>) -> Vec<Option<Vec<u8>>> needs { std.sys.Fs } fails { space.Broken, Refused } {
+    let there = expect(mut d, key, .Hash)? is .Some(_)
+    let under_key = under('H', key)
+    let found: Vec<Option<Vec<u8>>> = []
+    for f in fields { found.push(if there { d.space.get(joined(under_key, f.view_of()).view_of())? } else { .None }) }
+    found
+}
+
+pub fn Db.hhas(mut d: Db, key: [u8], field: [u8]) -> bool needs { std.sys.Fs } fails { space.Broken, Refused } {
+    expect(mut d, key, .Hash)? is .Some(_) && d.space.has(joined(under('H', key), field).view_of())?
+}
+
+/// Throws fields away. A name of another family has none of them.
+pub fn Db.hdel(mut d: Db, key: [u8], fields: Vec<Vec<u8>>) -> u64 needs { std.sys.Fs } fails { space.Broken } {
+    take_out(mut d, key, .Hash, 'H', fields)?
+}
+
+/// Throws the rows of these parts away, and counts them off.
+priv fn take_out(mut d: Db, key: [u8], family: Family, tag: u8, parts: Vec<Vec<u8>>) -> u64 needs { std.sys.Fs } fails { space.Broken } {
+    let Some(head) = look(mut d, key)? else { return 0 }
+    if head.family != family { return 0 }
+    let under_key = under(tag, key)
+    let gone: u64 = 0
+    for p in parts {
+        let row = joined(under_key, p.view_of())
+        if d.space.has(row.view_of())? { d.space.delete(row.view_of())?; gone += 1 }
+    }
+    if gone > 0 { head.n[0] -= gone; settle(mut d, key, head)? }
+    gone
+}
+
+/// All fields with their values, by field.
+pub fn Db.hgetall(mut d: Db, key: [u8]) -> Vec<Pair> needs { std.sys.Fs } fails { space.Broken, Refused } {
+    let Some(head) = expect(mut d, key, .Hash)? else { return [] }
+    let under_key = under('H', key)
+    let all: Vec<Pair> = Vec.with_capacity(head.n[0])
+    d.space.prefix(under_key.view_of()) { k, v => all.push(Pair { field: k[under_key.len()..].to_vec(), value: v.to_vec() }); true }?
+    all
+}
+
+pub fn Db.hkeys(mut d: Db, key: [u8]) -> Vec<Vec<u8>> needs { std.sys.Fs } fails { space.Broken, Refused } { parts_of(mut d, key, .Hash, 'H')? }
+
+/// What comes after the name in the rows with `tag`, in order.
+priv fn parts_of(mut d: Db, key: [u8], family: Family, tag: u8) -> Vec<Vec<u8>> needs { std.sys.Fs } fails { space.Broken, Refused } {
+    let Some(head) = expect(mut d, key, family)? else { return [] }
+    let under_key = under(tag, key)
+    let all: Vec<Vec<u8>> = Vec.with_capacity(head.n[0])
+    d.space.prefix(under_key.view_of()) { k, _ => all.push(k[under_key.len()..].to_vec()); true }?
+    all
+}
+
+/// How many a hash, a set or a sorted set has.
+priv fn count_of(mut d: Db, key: [u8], family: Family) -> u64 needs { std.sys.Fs } fails { space.Broken, Refused } {
+    if expect(mut d, key, family)? is .Some(h) { h.n[0] } else { 0 }
+}
+
+pub fn Db.hlen(mut d: Db, key: [u8]) -> u64 needs { std.sys.Fs } fails { space.Broken, Refused } { count_of(mut d, key, .Hash)? }
+
+pub fn Db.hincr_by(mut d: Db, key: [u8], field: [u8], by: i64) -> i64 needs { std.sys.Fs } fails { space.Broken, Refused } {
+    let old: i64 = 0
+    if d.hget(key, field)? is .Some(v) {
+        let Some(n) = numbers.int_of(v.view_of()) else { fail refused(HASH_NOT_INTEGER) }
+        old = n
+    }
+    let new = old.checked_add(by) catch { _ => fail refused(OVERFLOW) }
+    let _ = d.hset(key, [Pair { field: field.to_vec(), value: std.bytes.of_str("$new") }])?
+    new
+}
+
+pub fn Db.hincr_by_float(mut d: Db, key: [u8], field: [u8], by: f64) -> str needs { std.sys.Fs } fails { space.Broken, Refused } {
+    let old: f64 = 0.0
+    if d.hget(key, field)? is .Some(v) {
+        let Some(x) = numbers.float_of(v.view_of()) else { fail refused(HASH_NOT_FLOAT) }
+        old = x
+    }
+    let new = old + by
+    if !std.f64.is_finite(new) { fail refused(NOT_FINITE) }
+    let text = numbers.float_text(new)
+    let _ = d.hset(key, [Pair { field: field.to_vec(), value: std.bytes.of_str(text) }])?
+    text
+}

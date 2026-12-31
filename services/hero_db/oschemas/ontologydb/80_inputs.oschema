@@ -1,0 +1,39 @@
+# hero_db.ontologydb — method inputs (db required)
+
+# input of ontology_load
+OntologyLoadReq = {
+  ontology: OntologyDoc
+  db:       DbIndex
+}
+
+# addresses an ontology by name
+OntologyNameReq = {
+  name: str
+  db:   DbIndex
+}
+
+# input of ontology_get
+OntologyGetReq = {
+  name: str # ""=active ontology
+  db:   DbIndex
+}
+
+# input of ontology_strict
+OntologyStrictReq = {
+  enabled: bool # true=reject violating graph writes
+  db:      DbIndex
+}
+
+# Flat convenience constructor; use ontology_load for full control.
+OntologyCreateReq = {
+  name:          str                    # ""="custom"
+  node_types:    [str]
+  edge_types:    [str]
+  relationships: [OntologyRelationship]
+  db:            DbIndex
+}
+
+# addresses one database
+OntologyDbReq = {
+  db: DbIndex
+}

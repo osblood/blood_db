@@ -1,0 +1,231 @@
+# Graph Nodes Inspector & Batch Manager (DB-GRAPH-S02):
+# Bounded node scanning, property predicate search (graph_node_find), single and
+# batch node creation, property editing, purge by property, and cascading delete.
+
+view graph_nodes "Graph Nodes"
+
+import "widgets/frame"
+
+use hero_db.graphdb
+
+state db: int = 0 route
+state cursor: int = 0
+state page_cnt: int = 100
+state find_q: string = ""
+
+# Predicate search
+state pred_type: string = ""
+state pred_key: string = ""
+state pred_op: string = "="
+state pred_val: string = ""
+state pred_active: bool = false
+
+# Create single / batch
+state show_add: bool = false
+state batch_mode: bool = false
+state add_type: string = "Person"
+state add_props_txt: string = ""
+state batch_names_txt: string = ""
+
+# Inspect / edit / purge / delete
+state sel_id: int = -1
+state edit_k: string = ""
+state edit_v: string = ""
+state del_id: int = -1
+state show_purge: bool = false
+state purge_type: string = ""
+state purge_k: string = ""
+state purge_v: string = ""
+state ask_purge: bool = false
+
+query ncount = hero_db.graphdb.graph_node_count(req={db=db})
+    refresh every 20s
+query nscan = hero_db.graphdb.graph_node_scan(req={db=db, cursor=cursor, count=page_cnt})
+query nfind = hero_db.graphdb.graph_node_find(req={db=db, node_type=pred_type.trim(), prop_key=pred_key.trim(), prop_op=(pred_key.trim() == "" ? "" : pred_op), prop_value=pred_val, prop_value2="", limit=100})
+    when pred_active
+    debounce 300ms
+query ndetail = hero_db.graphdb.graph_node_get(req={db=db, node_id=sel_id})
+    when sel_id >= 0
+
+let objs = nscan.?value.?objects.orValue([])
+let next_cur = nscan.?value.?next_cursor.orValue(0)
+let matched_ids = nfind.?value.?node_ids.orValue([])
+let rows = objs.filter(o, !pred_active || o.id in matched_ids).map(o, {id=o.id, ntype=(o.properties[?"_type"].orValue("") != "" ? o.properties[?"_type"].orValue("Node") : "Node"), name=(o.properties[?"name"].orValue("") != "" ? o.properties[?"name"].orValue("") : o.properties[?"title"].orValue("") != "" ? o.properties[?"title"].orValue("") : "—"), summary=o.properties.filter(k, !k.startsWith("_")).map(k, k + "=" + o.properties[?k].orValue("")).join(" · ")})
+
+let single_props = add_props_txt.split("\n").map(l, l.trim()).filter(l, l.contains("=")).map(l, {key=l.substring(0, l.indexOf("=")).trim(), value=l.substring(l.indexOf("=") + 1).trim()}).filter(p, p.key != "")
+let batch_specs = batch_names_txt.split("\n").map(l, l.trim()).filter(l, l != "").map(n, {node_type=add_type.trim(), properties=[{key="name", value=n}]})
+
+action refresh_nodes() = local
+    do
+        reload ncount
+        reload nscan
+        if pred_active: reload nfind
+        if sel_id >= 0: reload ndetail
+
+action create_one() = call hero_db.graphdb.graph_node_add(req={db=db, node_type=add_type.trim(), properties=single_props})
+    on ok
+        set show_add = false
+        set sel_id = result.node_id
+        refresh_nodes()
+        toast ok ("Created node #" + string(result.node_id))
+    on err: toast error ("graph_node_add: " + err.message)
+
+action create_many() = call hero_db.graphdb.graph_node_add_batch(req={db=db, nodes=batch_specs})
+    on ok
+        set show_add = false
+        refresh_nodes()
+        toast ok ("Batch created " + string(size(result)) + " nodes")
+    on err: toast error ("graph_node_add_batch: " + err.message)
+
+action set_prop() = call hero_db.graphdb.graph_node_set(req={db=db, node_id=sel_id, key=edit_k.trim(), value=edit_v})
+    on ok
+        set edit_k = ""
+        set edit_v = ""
+        refresh_nodes()
+        toast ok ("Saved property on node #" + string(sel_id))
+    on err: toast error ("graph_node_set: " + err.message)
+
+action remove_node() = call hero_db.graphdb.graph_node_del(req={db=db, node_id=del_id})
+    on ok
+        if sel_id == del_id: set sel_id = -1
+        toast ok ("Deleted node #" + string(del_id) + " and " + string(result.edges_deleted) + " incident edge(s)")
+        set del_id = -1
+        refresh_nodes()
+    on err: toast error ("graph_node_del: " + err.message)
+
+action run_purge() = call hero_db.graphdb.graph_node_purge_by_prop(req={db=db, node_type=purge_type.trim(), prop_key=purge_k.trim(), prop_value=purge_v})
+    on ok
+        set ask_purge = false
+        set show_purge = false
+        refresh_nodes()
+        toast ok ("Purged " + string(result) + " matching node(s)")
+    on err: toast error ("graph_node_purge_by_prop: " + err.message)
+
+let dprops = ndetail.?value.?properties.orValue({})
+let dprop_rows = dprops.map(k, [k, dprops[?k].orValue("")])
+
+DbFrame active="graph_nodes" db=db crumbs=[{label="Databases", to="main"}, {label="Graph", to="graph"}, {label="Graph Nodes", to=""}]
+    on switch_db
+        set db = to_db
+        set cursor = 0
+        set sel_id = -1
+        set pred_active = false
+    PageHead "Graph Nodes" sub=("Total nodes in db " + string(db) + ": " + string(ncount.?value.orValue(0)) + " · Bounded scan, predicate search, and batch creation")
+        Row gap=2 align=center wrap=true
+            Button "Open Graph Canvas"
+                on click: browse (db > 0 ? "graph?db=" + string(db) : "graph")
+            if db > 0
+                Button "Purge by Property…" tone=danger
+                    on click: set show_purge = true
+            Button "Add Node(s)" tone=primary icon="plus"
+                on click: set show_add = true
+
+    Card title="Predicate Finder (graph_node_find)"
+        Row gap=2 align=end wrap=true
+            Field "Node Type"
+                TextInput value<=>pred_type placeholder="e.g. Person (blank = any)"
+            Field "Property Key"
+                TextInput value<=>pred_key placeholder="e.g. role" mono=true
+            Field "Op"
+                Select ["=", "!=", ">", "<"] value<=>pred_op width="90px"
+            Field "Value"
+                TextInput value<=>pred_val placeholder="e.g. engineer"
+            Button "Find Matching IDs" icon="search"
+                on click
+                    set pred_active = true
+                    reload nfind
+            if pred_active
+                Button "Clear Predicate"
+                    on click: set pred_active = false
+                Pill (string(size(matched_ids)) + " node ID(s) matched") tone="accent"
+
+    Card title=("Nodes Page · cursor " + string(cursor) + " · " + string(size(rows)) + " shown")
+        Column gap=3
+            Row gap=2 align=center
+                if cursor > 0
+                    Button "Reset Cursor (0)" size=sm
+                        on click: set cursor = 0
+                if next_cur > 0
+                    Button ("Next Page (cursor " + string(next_cur) + ") →") size=sm
+                        on click: set cursor = next_cur
+            if nscan.loading && size(rows) == 0
+                Skeleton rows=5
+            else
+                Table rows as row key=string(row.id) search=true find<=>find_q placeholder="Filter nodes by ID, concept type, or property…" page_size=25
+                    Col "ID" width="90px"
+                        Pill ("#" + string(row.id)) tone="neutral"
+                    Col "Concept Type" width="160px"
+                        Pill row.ntype tone="accent"
+                    Col "Name" width="180px"
+                        Text row.name weight=bold
+                    Col "Properties"
+                        Text row.summary mono=true tone=mut
+                    Col "Actions" width="200px" sort=false
+                        Row gap=1 justify=end
+                            Button "Inspect" size=sm
+                                on click: set sel_id = row.id
+                            Button "Delete" size=sm tone=danger icon="trash"
+                                on click: set del_id = row.id
+
+    Drawer ("Inspect Node #" + string(sel_id)) open=(sel_id >= 0) width=460
+        on close: set sel_id = -1
+        Column gap=3
+            KeyValue dprop_rows
+            Divider
+            Field "Property key (no leading '_')"
+                TextInput value<=>edit_k placeholder="e.g. department" mono=true
+            Field "Property value"
+                TextInput value<=>edit_v placeholder="e.g. platform"
+            Button "Save Property" tone=primary disabled=(edit_k.trim() == "" || edit_k.trim().startsWith("_") || set_prop.running)
+                on click: set_prop()
+        slot actions
+            FormActions
+                Button "Close"
+                    on click: set sel_id = -1
+                slot danger
+                    Button "Delete Node" tone=danger icon="trash"
+                        on click: set del_id = sel_id
+
+    Modal ("Create Graph Node(s) in db " + string(db)) open=show_add width=480
+        on close: set show_add = false
+        Column gap=3
+            Switch "Batch create multiple nodes of this concept type" value<=>batch_mode
+            Field "Concept / Node Type" error=(add_type.trim() == "" ? "Node type is required." : "")
+                TextInput value<=>add_type placeholder="Person"
+            if !batch_mode
+                Field "Initial properties (one key=value per line)"
+                    TextArea value<=>add_props_txt rows=4 placeholder="name=Full name\nrole=engineer" mono=true
+            else
+                Field "One node 'name' per line"
+                    TextArea value<=>batch_names_txt rows=5 placeholder="One name per line"
+        slot actions
+            Button "Cancel"
+                on click: set show_add = false
+            Button (batch_mode ? "Batch Create Nodes" : "Create Node") tone=primary disabled=(add_type.trim() == "" || create_one.running || create_many.running)
+                on click
+                    if !batch_mode: create_one()
+                    if batch_mode: create_many()
+
+    Modal "Purge Nodes by Property" open=show_purge width=460
+        on close: set show_purge = false
+        Column gap=3
+            Alert "Deletes every node matching this property predicate and its incident edges." tone="warning"
+            Field "Node Type (blank = all types)"
+                TextInput value<=>purge_type placeholder="Person"
+            Field "Property Key (required)" error=(purge_k.trim() == "" ? "Property key is required." : "")
+                TextInput value<=>purge_k placeholder="my_tag" mono=true
+            Field "Property Value"
+                TextInput value<=>purge_v placeholder="scratch"
+        slot actions
+            Button "Cancel"
+                on click: set show_purge = false
+            Button "Review Purge…" tone=danger disabled=(purge_k.trim() == "")
+                on click: set ask_purge = true
+
+    Confirm ("Purge nodes where " + purge_k + " = '" + purge_v + "'?") open=ask_purge effect=("Permanently deletes all matching nodes in db " + string(db) + ".") object=[["Database", "db " + string(db)], ["Predicate", purge_k + "=" + purge_v]] verb="Purge Nodes" tone="danger"
+        on cancel: set ask_purge = false
+        on confirm: run_purge()
+
+    Confirm ("Delete node #" + string(del_id) + "?") open=(del_id >= 0) effect="Deletes this node and removes all edges connected to it." object=[["Database", "db " + string(db)], ["Node ID", "#" + string(del_id)]] verb="Delete Node" tone="danger"
+        on cancel: set del_id = -1
+        on confirm: remove_node()

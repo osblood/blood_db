@@ -1,0 +1,8 @@
+/// The data types of the service on one database: strings, hashes, lists, sets, sorted sets, streams, and their names.
+Package {
+    name: "datatypes"
+    deps: [
+        Dep { name: "space", source: .Path { path: "../space" }, caps: [.Fs] },
+        Dep { name: "numbers", source: .Path { path: "../numbers" } },
+    ]
+}

@@ -1,0 +1,125 @@
+# Hero Memory Overview Dashboard:
+# Live telemetry across collections, active workspace vector store, Q&A pairs,
+# knowledge graph concepts, quick Ask launcher, and active ingestion jobs.
+
+view main "Memory Overview"
+
+import "widgets/frame"
+import "widgets/reindex_modal"
+
+use hero_memory.system
+use hero_memory.workspace
+use hero_memory.memory
+use hero_memory.settings
+use hero_memory.jobs
+use hero_memory.registry
+
+state ws: string = "default" route
+state quick_q: string = ""
+state reindex_sid: string = ""
+
+let cur_ws = ws == "" ? "default" : ws
+
+query health = hero_memory.system.health()
+    remote
+query info = hero_memory.system.info()
+    remote
+query ws_stat = hero_memory.workspace.workspace_stats(name=cur_ws)
+    remote
+query facets = hero_memory.memory.search_facets(workspace=cur_ws)
+    remote
+query idx = hero_memory.settings.indexer_get()
+    remote
+query job_q = hero_memory.jobs.job_list()
+    remote
+query reg = hero_memory.registry.collection_list(req={})
+    remote
+
+let facet_cols = facets.?value.?collections.orValue([])
+let total_pairs = math.sum(facet_cols.map(c, c.pairs))
+let total_concepts = math.sum(facet_cols.map(c, c.concepts))
+let active_jobs = (job_q.?value.?in_process.orValue([]) + job_q.?value.?proc_jobs.orValue([]))
+let col_rows = facet_cols.map(c, {sid=c.sid, name=c.name, ctype=c.collection_type, group=c.group, pairs=c.pairs, concepts=c.concepts})
+
+MemFrame active="main" ws=cur_ws
+    on workspace_change: set ws = ws
+    PageHead "Memory" sub=("Ask questions about the documents you added · workspace " + cur_ws)
+        Button "Collections" icon="files"
+            on click: go collections(ws=cur_ws)
+        Button "Ask Workbench" icon="search"
+            on click: go ask(ws=cur_ws)
+    if facets.?value.hasValue() && size(col_rows) == 0
+        Text "No indexed collections in this workspace yet." tone=mut size=14
+
+    Dashboard min=210
+        StatCard "Collections" value=string(size(reg.?value.orValue([]))) hint=(string(size(facet_cols)) + " indexed in " + cur_ws) href=("collections?ws=" + cur_ws) loading=(reg.loading && !reg.?value.hasValue())
+        StatCard "Documents" value=string(ws_stat.?value.?doc_count.orValue(health.?value.?doc_count.orValue(0))) hint=("searchable in " + cur_ws) href=("workspaces?ws=" + cur_ws) loading=(ws_stat.loading && !ws_stat.?value.hasValue())
+        StatCard "Questions answered" value=string(total_pairs) hint=(string(size(facets.?value.?dimensions.orValue([]))) + " question sets") href=("qa_detail?ws=" + cur_ws) loading=(facets.loading && !facets.?value.hasValue())
+        StatCard "Topics" value=string(total_concepts) hint=(string(size(facets.?value.?concept_types.orValue([]))) + " kinds") href=("graph?ws=" + cur_ws) loading=(facets.loading && !facets.?value.hasValue())
+        StatCard "AI models" value=(health.?value.?models_loaded.orValue(false) ? "Ready" : "Not ready") tone=(health.?value.?models_loaded.orValue(false) ? "success" : "warning") hint=(health.?value.?models_loaded.orValue(false) ? "answers are ranked by relevance" : "open to see what is missing") href=("system?ws=" + cur_ws) loading=(health.loading && !health.?value.hasValue())
+        StatCard "Indexing" value=string(idx.?value.?running_jobs.orValue(0)) tone=(idx.?value.?paused.orValue(false) ? "warning" : idx.?value.?running_jobs.orValue(0) > 0 ? "info" : "") word=(idx.?value.?paused.orValue(false) ? "paused" : idx.?value.?running_jobs.orValue(0) > 0 ? "running" : "") hint=("Checks for changes: " + (idx.?value.?auto_refresh_secs.orValue(0) == 0 ? "off" : "every " + string(idx.?value.?auto_refresh_secs.orValue(0)) + " s")) href=("jobs?ws=" + cur_ws) loading=(idx.loading && !idx.?value.hasValue())
+
+    Card padding=4
+        Column gap=2
+            Heading "Ask" size=16.0
+            Row gap=2 align=center wrap=true
+                TextInput value<=>quick_q placeholder="Ask a question…" grow=true label="Your question"
+                    on enter: if value.trim() != "": go ask(ws=cur_ws, q=value.trim())
+                Button "Ask" icon="search" tone=primary disabled=(quick_q.trim() == "")
+                    on click: go ask(ws=cur_ws, q=quick_q.trim())
+
+    Card padding=4
+        Column gap=3
+            Row gap=2 align=center
+                Heading ("Collections in " + cur_ws) size=16.0
+                Spacer
+                Button "All Collections" icon="chevron" size=sm
+                    on click: go collections(ws=cur_ws)
+            if facets.loading && !facets.?value.hasValue()
+                Skeleton rows=5
+            elif size(col_rows) == 0
+                Column gap=2 align=center
+                    EmptyState "Nothing is indexed in this workspace yet. Open Collections and index one to start asking questions."
+                    Button "Open Collections"
+                        on click: go collections(ws=cur_ws)
+            else
+                Table col_rows as c key=c.sid search=false
+                    on select: go collection(ws=cur_ws, sid=key)
+                    Col "Collection" by=c.name
+                        Column gap=0
+                            El c.name tag="b"
+                            Text c.group tone=mut size=14
+                    Col "Type" width="90px" by=c.ctype
+                        Pill c.ctype
+                    Col "Questions" width="110px" by=c.pairs align=right
+                        Text string(c.pairs)
+                    Col "Topics" width="110px" by=c.concepts align=right
+                        Text string(c.concepts)
+                    Col "Actions" width="240px"
+                        Row gap=1
+                            Button "Open" size=sm
+                                on click: go collection(ws=cur_ws, sid=c.sid)
+                            Button "Graph" size=sm disabled=(c.concepts == 0)
+                                on click: go graph(ws=cur_ws, col=c.sid)
+                            Button "Q&A" size=sm disabled=(c.pairs == 0)
+                                on click: go qa_detail(ws=cur_ws, col=c.sid)
+
+    if size(active_jobs) > 0
+        Card padding=4
+            Column gap=2
+                Row gap=2 align=center
+                    Heading "Recent Ingestion Jobs" size=16.0
+                    Spacer
+                    Button "Open Jobs Queue" size=sm
+                        on click: go jobs(ws=cur_ws)
+                for j in active_jobs key j.key max 5
+                    Row gap=2 align=center
+                        Code j.key
+                        MemStatusPill j.?status.orValue("running")
+                        Text j.?message.orValue("") tone=mut size=14
+
+    ReindexModal open=(reindex_sid != "") ws=cur_ws sids=(reindex_sid != "" ? [reindex_sid] : []) label=reindex_sid
+        on close: set reindex_sid = ""
+        on started
+            set reindex_sid = ""
+            reload job_q

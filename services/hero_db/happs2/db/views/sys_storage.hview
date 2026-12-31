@@ -1,0 +1,92 @@
+# Persistence, Storage & Online Compaction (DB-SYS-S02):
+# Displays persistence/storage telemetry (`server_info` persistence & keyspace,
+# `server_dbsize`), triggers online storage compaction / snapshot (`server_compact`),
+# and links safely to lifecycle controls.
+
+view sys_storage "Storage & Compaction"
+
+import "widgets/frame"
+
+use hero_db.system
+use hero_db.kvs
+
+state db: int = 0 route
+state ask_compact: bool = false
+state compact_all: bool = false
+state last_compact_msg: string = ""
+
+query db_keys = hero_db.system.server_dbsize(req={db=db})
+    refresh every 15s
+query dbs = hero_db.kvs.database_list()
+    refresh every 15s
+query rinfo = hero_db.kvs.redis_info()
+    refresh every 15s
+query pinfo = hero_db.system.server_info(req={db=db, section="persistence"})
+    refresh every 20s
+query kinfo = hero_db.system.server_info(req={db=db, section="keyspace"})
+    refresh every 20s
+
+action compact_selected() = call hero_db.system.server_compact(req={db=db})
+    on ok
+        set ask_compact = false
+        set last_compact_msg = "Compacted db " + string(db) + ": " + result
+        reload rinfo
+        reload pinfo
+        toast ok ("Storage compaction finished on db " + string(db))
+    on err: toast error ("server_compact: " + err.message)
+
+action compact_server() = call hero_db.system.server_compact(req={})
+    on ok
+        set ask_compact = false
+        set last_compact_msg = "Compacted all open databases: " + result
+        reload rinfo
+        reload pinfo
+        toast ok "Server-wide storage compaction finished"
+    on err: toast error ("server_compact: " + err.message)
+
+DbFrame active="sys_storage" db=db crumbs=[{label="Databases", to="main"}, {label="System", to="sys_health"}, {label="Persistence & Storage", to=""}]
+    on switch_db: set db = to_db
+    PageHead "Persistence, Snapshots & Compaction" sub=("On-disk storage footprint, persistence status, and online compaction for db " + string(db))
+        Row gap=2 align=center
+            Button "Refresh" icon="refresh"
+                on click
+                    reload db_keys
+                    reload rinfo
+                    reload pinfo
+                    reload kinfo
+            Button "Config & Danger Zone →"
+                on click: browse (db > 0 ? "sys_config?db=" + string(db) : "sys_config")
+
+    if dbs.?value.hasValue() && !dbs.?value.?databases.orValue([]).exists(d, d.number != 0)
+        Text "No application databases yet." tone=mut size=14
+    Dashboard columns=3
+        StatCard label=("Keys in db " + string(db)) value=string(db_keys.?value.orValue(0)) hint="server_dbsize" tone="info"
+        StatCard label="Storage Footprint" value=rinfo.?value.?stats.?db_size.orValue("—") hint="on-disk / engine size" tone="info"
+        StatCard label="Resident Memory" value=rinfo.?value.?stats.?memory.orValue("—") hint="allocated engine memory" tone="success"
+
+    Card title="Online Storage Compaction & Snapshot (server_compact)"
+        Column gap=3
+            Note "Reclaims tombstones and compacts underlying storage files online without dropping keys or interrupting readers."
+            Row gap=2 align=center wrap=true
+                Button ("Compact Selected db " + string(db)) tone=primary icon="save" disabled=(compact_selected.running || compact_server.running)
+                    on click
+                        set compact_all = false
+                        set ask_compact = true
+                Button "Compact All Open Databases" icon="save" disabled=(compact_selected.running || compact_server.running)
+                    on click
+                        set compact_all = true
+                        set ask_compact = true
+            if last_compact_msg != ""
+                Alert last_compact_msg title="Compaction Result" tone="success"
+
+    Grid columns=2 min=320 gap=4
+        Card title="Persistence Telemetry (INFO persistence)"
+            TermOutput (pinfo.?value.orValue("") != "" ? pinfo.?value.orValue("") : "# Persistence\nEngine persistence active.")
+        Card title=("Keyspace Summary (db " + string(db) + ")")
+            TermOutput kinfo.?value.orValue("")
+
+    Confirm (compact_all ? "Compact all open databases?" : "Compact storage for db " + string(db) + "?") open=ask_compact effect="Triggers online compaction to reclaim fragmented disk blocks. All live keys, graphs, ontologies, and vectors remain intact." object=[["Scope", compact_all ? "All open databases" : "db " + string(db)]] verb="Run Compaction" tone="primary"
+        on cancel: set ask_compact = false
+        on confirm
+            if compact_all: compact_server()
+            if !compact_all: compact_selected()

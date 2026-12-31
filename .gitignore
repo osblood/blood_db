@@ -1,0 +1,15 @@
+/target/
+/lib/*
+!/lib/space/
+!/lib/numbers/
+!/lib/datatypes/
+!/lib/reply/
+!/lib/graph_store/
+!/lib/vectors/
+!/lib/commands/
+!/lib/database/
+!/lib/resp/
+gen/
+stamp.blood
+
+__pycache__/

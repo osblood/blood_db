@@ -1,0 +1,55 @@
+/// An ontology: which types of nodes and edges there are, and which edge may go between what.
+namespace graph_store
+
+@derive(std.Json)
+pub struct Metadata { pub name: str, pub version: u32 = 1, pub description: str = "" }
+
+@derive(std.Json)
+pub struct Concept { pub id: str, pub name: str, pub description: str, pub aliases: Vec<str> = [], pub examples: Vec<str> = [] }
+
+@derive(std.Json)
+pub struct EdgeType { pub id: str, pub name: str, pub description: str, pub directional: bool = true, pub inverse: Option<str> = .None }
+
+@derive(std.Json)
+pub struct Relationship { pub source_concept: str, pub edge: str, pub target_concept: str, pub description: str = "", pub cardinality: str = "many_to_many" }
+
+@derive(std.Json)
+pub struct Ontology { pub metadata: Metadata, pub concepts: Vec<Concept> = [], pub edges: Vec<EdgeType> = [], pub relationships: Vec<Relationship> = [] }
+
+/// Reads an ontology, or says what is wrong with it.
+pub fn read_ontology(json: str) -> Ontology fails { datatypes.Refused } {
+    std.json.decode<Ontology>(json) catch { e => fail datatypes.refused("invalid ontology JSON: ${json_fault(e)}") }
+}
+
+pub fn json_fault(e: std.json.Bad) -> str {
+    if e.field is .Some(f) { "field `$f` is not as expected: ${e.expected}, at byte ${e.at}" } else { "expected ${e.expected} at byte ${e.at}" }
+}
+
+priv fn concept_ids(o: Ontology) -> Vec<str> { [c.id.clone() for c in o.concepts] }
+priv fn edge_ids(o: Ontology) -> Vec<str> { [e.id.clone() for e in o.edges] }
+
+/// A list as Rust shows it: `["a", "b"]`.
+priv fn shown(ids: Vec<str>) -> str { "[${std.text.join(["\"$i\"" for i in ids], ", ")}]" }
+
+priv fn check_concept(o: Ontology, kind: str) fails { datatypes.Refused } {
+    for c in o.concepts { if c.id == kind { return () } }
+    fail datatypes.refused("concept type '$kind' not found in ontology '${o.metadata.name}'. Valid types: ${shown(concept_ids(o))}")
+}
+
+/// Whether an edge of this type may go from one node to another. `out`: how many edges of the type leave the source
+/// already, `in_`: how many reach the target.
+priv fn check_edge(o: Ontology, source: str, kind: str, target: str, out: u64, in_: u64) fails { datatypes.Refused } {
+    let known = false
+    for e in o.edges { if e.id == kind { known = true } }
+    if !known { fail datatypes.refused("edge type '$kind' not found in ontology '${o.metadata.name}'. Valid types: ${shown(edge_ids(o))}") }
+    for r in o.relationships {
+        if r.source_concept != source || r.edge != kind || r.target_concept != target { continue }
+        let one_source = r.cardinality == "one_to_one" || r.cardinality == "one_to_many"
+        let one_target = r.cardinality == "one_to_one" || r.cardinality == "many_to_one"
+        let place = "cardinality violation: ${r.cardinality} constraint on '$source --[$kind]--> $target'"
+        if one_target && out > 0 { fail datatypes.refused("$place, source already has an outgoing edge") }
+        if one_source && in_ > 0 { fail datatypes.refused("$place, target already has an incoming edge") }
+        return ()
+    }
+    fail datatypes.refused("relationship pattern '$source --[$kind]--> $target' not declared in ontology '${o.metadata.name}'")
+}

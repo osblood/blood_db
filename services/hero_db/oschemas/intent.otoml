@@ -1,0 +1,29 @@
+O:
+format  = "hero.intent/1"
+level   = "module"
+module  = "hero_db"
+summary = "Redis-compatible database server with graph, vector and ontology models, an OpenRPC management API and an admin UI"
+source_hash = "sha256:6338ae3304006565260fb2d2ce73b57532d7c68af86e9ca700929e66a90f1f8d"
+
+purposes = [
+  "set the key 'config' to 'true' in hero_db",
+  "find the shortest path between customer and product in hero_db graph",
+  "load the new ontology schema into hero_db",
+  "add a vector embedding for item-42 to hero_db vectordb",
+  "show me the value of key 'session:abc' in hero_db",
+  "does hero_db have a node for user 'alice'?",
+  "list the node types in hero_db ontology",
+  "keys in hero_db have wrong values",
+  "graph queries on hero_db are slow",
+  "vectordb search in hero_db returns nothing",
+  "i need to store user preferences in hero_db",
+  "i want to model a social network graph in hero_db",
+  "how do i get started with hero_db?",
+  "explain hero_db to me",
+  "restart the hero_db service",
+  "check hero_db server logs for errors",
+  "delete the key 'cache:123' from hero_db",
+  "add an edge from nodeA to nodeB in hero_db graph",
+  "run a hero_db performance benchmark weekly",
+  "auto-expire old sessions in hero_db",
+]

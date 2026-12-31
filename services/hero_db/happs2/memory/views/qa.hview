@@ -1,0 +1,242 @@
+# Question Sets & Dimensions Catalogue (MEM-QA-S01):
+# Browse extraction dimensions (`dimension_list_full`), inspect prompt &
+# example questions, manage collection-type default sets (`type_dimensions_list`,
+# `type_dimensions_set`), create/edit/delete custom dimensions (`dimension_set`,
+# `dimension_delete`), and launch batch Q&A extraction jobs (`qa_extract_start`).
+
+view qa "Question Sets"
+
+import "widgets/frame"
+
+use hero_memory.registry
+use hero_memory.memory
+use hero_memory.qa
+
+state ws: string = "default" route
+state tab: string = "dimensions" route
+state q: string = "" route
+state sel: string = "" route
+state modal: string = "" route
+
+state d_name: string = ""
+state d_asker: string = "Software architect and operator"
+state d_desc: string = ""
+state d_questions: string = ""
+state del_sid: string = ""
+state del_name: string = ""
+
+state ext_cols: [string] = []
+state ext_force: bool = false
+
+state td_type: string = "docs"
+state td_dims: [string] = []
+state td_dirty: bool = false
+
+let cur_ws = ws == "" ? "default" : ws
+
+query dims_q = hero_memory.registry.dimension_list_full()
+    remote
+query tdims_q = hero_memory.registry.type_dimensions_list()
+    remote
+query facets = hero_memory.memory.search_facets(workspace=cur_ws)
+    remote
+query cols_q = hero_memory.registry.collection_list(req={})
+    when modal == "extract"
+    remote
+
+let all_dims = dims_q.?value.orValue([])
+let fdims = facets.?value.?dimensions.orValue([])
+let word = q.trim().lowerAscii()
+
+let dim_rows = all_dims.filter(d, word == "" || d.name.lowerAscii().contains(word) || d.description.lowerAscii().contains(word) || d.?asker.orValue("").lowerAscii().contains(word)).map(d, {sid=string(d.?sid.orValue("0000")), name=d.name, asker=d.?asker.orValue("—"), desc=d.description, qcount=size(d.questions), pairs=fdims.filter(f, f.name == d.name).map(f, f.count).first().orValue(0)})
+
+let eff_sel = sel != "" ? sel : dim_rows.map(r, r.name).first().orValue("")
+let sel_dim_questions = all_dims.filter(d, d.name == eff_sel).map(d, d.questions).first().orValue([])
+let sel_dim_desc = all_dims.filter(d, d.name == eff_sel).map(d, d.description).first().orValue("")
+let sel_dim_asker = all_dims.filter(d, d.name == eff_sel).map(d, d.?asker.orValue("—")).first().orValue("—")
+let sel_dim_sid = all_dims.filter(d, d.name == eff_sel).map(d, string(d.?sid.orValue("0000"))).first().orValue("")
+
+let q_lines = d_questions.split("\n").map(l, l.trim()).filter(l, l != "")
+let name_ok = d_name.trim() != "" && d_name.trim().matches("^[a-z0-9_-]+$")
+let form_ok = name_ok && d_desc.trim() != "" && size(q_lines) > 0
+
+let cur_td_dims = td_dirty ? td_dims : tdims_q.?value.orValue([]).filter(t, t.collection_type == td_type).map(t, t.dimensions).first().orValue([])
+
+action save_dim = call hero_memory.registry.dimension_set(data={name=d_name.trim(), asker=d_asker.trim(), description=d_desc.trim(), questions=q_lines})
+    remote
+    on ok
+        toast ok ("Saved dimension " + d_name.trim() + " (" + result + ")")
+        set modal = ""
+        set sel = d_name.trim()
+        set d_name = ""
+        set d_desc = ""
+        set d_questions = ""
+        reload dims_q
+    on err: toast error err.message
+
+action remove_dim = call hero_memory.registry.dimension_delete(sid=del_sid)
+    remote
+    on ok
+        toast ok ("Deleted dimension " + del_name)
+        set del_sid = ""
+        set del_name = ""
+        reload dims_q
+    on err: toast error err.message
+
+action start_batch_qa = call hero_memory.qa.qa_extract_start(req={workspace=cur_ws, collections=ext_cols, force=ext_force, embed_only=false})
+    remote
+    on ok
+        toast ok ("Started Q&A extraction job " + result.key)
+        set modal = ""
+        set ext_cols = []
+    on err: toast error err.message
+
+action save_type_dims = call hero_memory.registry.type_dimensions_set(req={collection_type=td_type, dimensions=cur_td_dims})
+    remote
+    confirm {title="Update default dimensions for " + td_type + "?", effect="Collections of type " + td_type + " without custom overrides will inherit this question set.", object=[["Collection Type", td_type], ["Dimensions", cur_td_dims.join(", ")]], verb="Save Defaults", tone="primary"}
+    on ok
+        set td_dirty = false
+        toast ok ("Updated default dimensions for " + td_type)
+        reload tdims_q
+    on err: toast error err.message
+
+MemFrame active="qa" ws=cur_ws count=size(all_dims) dirty=td_dirty
+    on workspace_change: set ws = ws
+    PageHead "Question Sets & Extraction Studio" sub=("Manage LLM question dimensions, collection-type defaults & batch Q&A extraction in " + cur_ws)
+        Button "Inspect Q&A Pairs" icon="check" size=sm
+            on click: go qa_detail(ws=cur_ws, dim=eff_sel)
+        Button "Batch Extract…" icon="play" size=sm
+            on click
+                set ext_force = false
+                set modal = "extract"
+        Button "New Dimension…" icon="plus" tone=primary size=sm
+            on click
+                set d_name = ""
+                set d_desc = ""
+                set d_questions = ""
+                set modal = "create"
+
+    Segmented ["dimensions", "defaults"] labels=["Dimensions Catalogue (" + string(size(all_dims)) + ")", "Collection Type Defaults"] value<=>tab
+
+    LoadError of=dims_q method="hero_memory.registry.dimension_list_full" retry=true
+        on retry: reload dims_q
+
+    if tab == "defaults"
+        Card padding=4
+            Column gap=3
+                Row gap=2 align=center wrap=true
+                    Heading "Default Question Sets by Collection Type" size=16.0
+                    Select (tdims_q.?value.orValue([]).map(t, t.collection_type).size() > 0 ? tdims_q.?value.orValue([]).map(t, t.collection_type) : ["docs", "code", "skills"]) value=td_type width="160px"
+                        on change
+                            set td_type = value
+                            set td_dirty = false
+                    Spacer
+                    if td_dirty
+                        Button "Reset" size=sm
+                            on click: set td_dirty = false
+                    Button "Save Type Defaults" tone=primary size=sm disabled=(!td_dirty || save_type_dims.running)
+                        on click: save_type_dims()
+                Row gap=2 wrap=true
+                    for d in all_dims key d.name max 60
+                        Chip d.name on=(d.name in cur_td_dims)
+                            on click
+                                set td_dims = (d.name in cur_td_dims ? cur_td_dims.filter(x, x != d.name) : cur_td_dims + [d.name])
+                                set td_dirty = true
+                Divider
+                for td in tdims_q.?value.orValue([]) key td.collection_type max 20
+                    Row gap=2 align=center wrap=true
+                        El td.collection_type tag="b" style="width:90px"
+                        TagList td.dimensions max=12
+    else
+        TextInput value<=>q placeholder="Filter dimensions by name, asker persona or description… (/)" find=true label="Filter dimensions"
+        if dims_q.loading && size(all_dims) == 0
+            Skeleton rows=6
+        elif size(dim_rows) == 0
+            EmptyState "No dimensions match the current search"
+        else
+            El style="display:grid;grid-template-columns:minmax(0, 1fr) 360px;gap:16px;align-items:start"
+                Table dim_rows as d key=d.name search=false
+                    on select: set sel = key
+                    Col "Dimension" by=d.name
+                        Column gap=0
+                            El d.name tag="b"
+                            Text d.asker tone=mut size=14
+                    Col "SID" width="76px" by=d.sid
+                        Code d.sid
+                    Col "Examples" width="90px" by=d.qcount align=right
+                        Text string(d.qcount)
+                    Col "Active Pairs" width="105px" by=d.pairs align=right
+                        Badge string(d.pairs) tone=(d.pairs > 0 ? "info" : "neutral")
+                    Col "Actions" width="210px"
+                        Row gap=1
+                            Button "Pairs" size=sm
+                                on click: go qa_detail(ws=cur_ws, dim=d.name)
+                            Button "Edit" size=sm
+                                on click
+                                    set d_name = d.name
+                                    set d_asker = d.asker
+                                    set d_desc = d.desc
+                                    set d_questions = all_dims.filter(x, x.name == d.name).map(x, x.questions.join("\n")).first().orValue("")
+                                    set modal = "create"
+                            if d.name.startsWith("test_")
+                                Button "Delete" size=sm tone=danger
+                                    on click
+                                        set del_sid = d.sid
+                                        set del_name = d.name
+
+                Card padding=4
+                    if eff_sel == ""
+                        EmptyState "Select a dimension to inspect its prompt and steering questions"
+                    else
+                        Column gap=3
+                            Row gap=2 align=center
+                                Heading eff_sel size=16.0
+                                if sel_dim_sid != ""
+                                    Code sel_dim_sid
+                                Spacer
+                                Button "Open Pairs" icon="chevron" size=sm
+                                    on click: go qa_detail(ws=cur_ws, dim=eff_sel)
+                            KeyValue [["Asker Persona", sel_dim_asker]]
+                            Heading "Extraction Instructions" size=14.0
+                            Text sel_dim_desc size=14 tone=mut
+                            Heading ("Steering Questions (" + string(size(sel_dim_questions)) + ")") size=14.0
+                            for sq in sel_dim_questions key sq max 30
+                                Text ("• " + sq) size=14
+
+    Confirm open=(del_sid != "") title=("Delete dimension " + del_name + "?") effect="Removes this question dimension definition from the registry. Existing extracted Q&A pairs remain until purged." object=[["Dimension", del_name], ["SID", del_sid]] verb="Delete Dimension" tone=danger type=del_name
+        on confirm: remove_dim()
+        on cancel
+            set del_sid = ""
+            set del_name = ""
+
+    Modal title="Create / Update Question Dimension" open=(modal == "create") width=560
+        on close: set modal = ""
+        Column gap=3
+            Field "Dimension Name" hint="Lowercase slug stored in Q&A provenance (e.g. my_dim)" error=(d_name.trim() != "" && !name_ok ? "Use lowercase letters, digits, _ or - only" : "")
+                TextInput value<=>d_name placeholder="my_security" mono=true label="Dimension name"
+            Field "Asker Persona" hint="Who asks the questions when reading each page"
+                TextInput value<=>d_asker placeholder="Security engineer auditing system boundaries" label="Asker persona"
+            Field "Extraction Prompt & Scope" hint="What to look for and what to leave to other dimensions" error=(d_name.trim() != "" && d_desc.trim() == "" ? "Description is required" : "")
+                TextArea value<=>d_desc rows=3 placeholder="Ask about authentication, keys, permissions, and trust boundaries…"
+            Field "Steering Example Questions (one per line)" error=(d_desc.trim() != "" && size(q_lines) == 0 ? "Provide at least one example question" : "")
+                TextArea value<=>d_questions rows=4 placeholder="How are peers authenticated?\nWhere are secrets stored?"
+        slot actions
+            Button "Cancel"
+                on click: set modal = ""
+            Button (save_dim.running ? "Saving…" : "Save Dimension") tone=primary disabled=(!form_ok || save_dim.running)
+                on click: save_dim()
+
+    Modal title="Batch Extract Q&A Pairs" open=(modal == "extract") width=540
+        on close: set modal = ""
+        Column gap=3
+            Text ("Select collections to run LLM Q&A extraction into workspace " + cur_ws + ":") tone=mut size=14
+            El style="max-height:240px;overflow:auto;display:flex;flex-wrap:wrap;gap:6px"
+                for c in cols_q.?value.orValue([]) key c.sid max 40
+                    Chip (c.name + " (" + c.sid + ")") on=(c.sid in ext_cols)
+                        on click: set ext_cols = (c.sid in ext_cols ? ext_cols.filter(x, x != c.sid) : ext_cols + [c.sid])
+            Switch "Force re-extraction of unchanged pages" value<=>ext_force
+        slot actions
+            Button "Cancel"
+                on click: set modal = ""
+            Button (start_batch_qa.running ? "Starting…" : "Start Extraction (" + string(size(ext_cols)) + ")") icon="play" tone=primary disabled=(size(ext_cols) == 0 || start_batch_qa.running)
+                on click: start_batch_qa()

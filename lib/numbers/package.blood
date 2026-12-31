@@ -1,0 +1,2 @@
+/// Numbers as text, written and read as Rust does: a caller compares these.
+Package { name: "numbers" }

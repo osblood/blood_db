@@ -1,0 +1,7 @@
+/// An ordered store of bytes on disk with transactions, over `kv`: one database of the service.
+Package {
+    name: "space"
+    deps: [
+        Dep { name: "kv", source: .Blood, caps: [.Fs] },
+    ]
+}

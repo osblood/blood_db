@@ -1,0 +1,116 @@
+namespace commands
+
+priv fn wrong(name: str) -> datatypes.Refused { datatypes.Refused { line: "ERR wrong number of arguments for '$name' command" } }
+priv fn bad(text: str) -> datatypes.Refused { datatypes.Refused { line: text.clone() } }
+priv const SYNTAX: str = "ERR syntax error"
+priv const NOT_INT: str = "ERR value is not an integer or out of range"
+
+/// These take a value of any bytes; all other words must be text. For each: from which word on, and how many further.
+priv fn any_bytes(name: str, i: u64) -> bool {
+    match name {
+        "SET" | "APPEND" | "SETNX" | "GETSET" => i == 1,
+        "SETRANGE" | "SETEX" | "PSETEX" => i == 2,
+        "MSET" => i % 2 == 1,
+        _ => false,
+    }
+}
+
+priv fn all_text(name: str, args: Vec<Vec<u8>>) fails { datatypes.Refused } {
+    for i in 0..args.len() {
+        if !std.bytes.is_valid_utf8(args[i].view_of()) && !any_bytes(name, i) { fail bad("ERR command argument must be valid UTF-8") }
+    }
+}
+
+priv fn word(args: Vec<Vec<u8>>, i: u64) -> str { std.bytes.to_str(args[i].view_of()) ?? "" }
+priv fn upper(args: Vec<Vec<u8>>, i: u64) -> str { word(args, i).upper() }
+priv fn int(args: Vec<Vec<u8>>, i: u64) -> i64 fails { datatypes.Refused } {
+    let Some(n) = numbers.int_of(args[i].view_of()) else { fail bad(NOT_INT) }
+    n
+}
+priv fn rest(args: Vec<Vec<u8>>, from: u64) -> Vec<Vec<u8>> { args.slice(from, args.len()) }
+
+/// Runs one command on one database, as one transaction: a refusal leaves nothing of it. `words`: the name, then its
+/// arguments. `now`: milliseconds since 1970. None: this is no command on data.
+pub fn run(mut d: datatypes.Db, mut g: graph_store.Graph, words: Vec<Vec<u8>>, now: u64) -> Option<reply.Reply> needs { std.sys.Fs } {
+    if words.is_empty() { return .Some(reply.error("ERR empty command")) }
+    let name = std.bytes.to_str(words[0].view_of()) catch { _ => return .Some(reply.error("ERR invalid command")) }
+    name = name.upper()
+    let args = rest(words, 1)
+    d.begin(now)
+    let r = try {
+        all_text(name, args)?
+        let r = one(mut d, mut g, name, args)?
+        d.commit()?
+        r
+    } catch {
+        datatypes.Refused { line } => .Some(reply.Reply.Error { text: line }),
+        space.Broken { text } => .Some(reply.Reply.Failure { text: "ERR storage error: $text" }),
+    }
+    d.rollback()
+    r
+}
+
+
+priv fn one(mut d: datatypes.Db, mut g: graph_store.Graph, name: str, args: Vec<Vec<u8>>) -> Option<reply.Reply> needs { std.sys.Fs } fails { space.Broken, datatypes.Refused } {
+    if strings(mut d, name, args)? is .Some(r) { return .Some(r) }
+    if names(mut d, name, args)? is .Some(r) { return .Some(r) }
+    if hashes(mut d, name, args)? is .Some(r) { return .Some(r) }
+    if lists(mut d, name, args)? is .Some(r) { return .Some(r) }
+    if sets(mut d, name, args)? is .Some(r) { return .Some(r) }
+    if zsets(mut d, name, args)? is .Some(r) { return .Some(r) }
+    if streams(mut d, name, args)? is .Some(r) { return .Some(r) }
+    graph_commands(mut g, mut d, name, args)?
+}
+
+/// MATCH and COUNT of the SCAN commands, from word `i` on. An option that is not known is passed over.
+priv struct ScanWish { priv pattern: Option<Vec<u8>>, priv count: u64, priv family: Option<str> }
+
+priv fn scan_wish(args: Vec<Vec<u8>>, from: u64, families: bool) -> ScanWish fails { datatypes.Refused } {
+    let w = ScanWish { pattern: .None, count: 10, family: .None }
+    let i = from
+    while i < args.len() {
+        let option = upper(args, i)
+        if option == "MATCH" || option == "COUNT" || (families && option == "TYPE") {
+            if i + 1 >= args.len() { fail bad(SYNTAX) }
+            if option == "MATCH" { w.pattern = .Some(args[i + 1].clone()) }
+            else if option == "TYPE" { w.family = .Some(word(args, i + 1).lower()) }
+            else {
+                let s = word(args, i + 1)
+                if numbers.natural_of(s) is .Some(n) { w.count = n; if n == 0 { fail bad(SYNTAX) } }
+                else if numbers.int_of(args[i + 1].view_of()) is .Some(_) { fail bad(SYNTAX) }
+                else { fail bad(NOT_INT) }
+            }
+            i += 2
+        } else { i += 1 }
+    }
+    w
+}
+
+/// A part of `all` for HSCAN and SSCAN, whose cursor is a place, with `wide` items for each. And the next cursor.
+priv fn page(all: Vec<Vec<u8>>, cursor: u64, count: u64, wide: u64) -> reply.Reply {
+    let total = all.len() / wide
+    let start = if cursor > total { total } else { cursor }
+    let end = if count > total - start { total } else { start + count }
+    reply.Reply.Array { items: [reply.text(if end >= total { "0" } else { "$end" }), reply.list(all.slice(start * wide, end * wide))] }
+}
+
+priv fn cursor_of(args: Vec<Vec<u8>>, i: u64) -> u64 fails { datatypes.Refused } {
+    let Some(c) = numbers.natural_of(word(args, i)) else { fail bad("ERR invalid cursor") }
+    c
+}
+
+/// The optional count of a command that takes things by chance.
+priv fn draw_count(args: Vec<Vec<u8>>) -> Option<i64> fails { datatypes.Refused } { if args.len() > 1 { .Some(int(args, 1)?) } else { .None } }
+
+/// The optional count of a command that takes things out.
+priv fn pop_count(args: Vec<Vec<u8>>) -> Option<u64> fails { datatypes.Refused } {
+    if args.len() < 2 { return .None }
+    if numbers.int_of(args[1].view_of()) is .Some(n) { if n >= 0 { return .Some(n.to_u64()) } }
+    fail bad("ERR value is out of range, must be positive")
+}
+
+/// One thing, or, when a count was given, a list.
+priv fn picked(move all: Vec<Vec<u8>>, counted: bool) -> reply.Reply {
+    if counted { return reply.list(move all) }
+    if all.is_empty() { reply.Reply.Null } else { reply.bulk(all[0].clone()) }
+}

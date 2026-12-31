@@ -1,0 +1,312 @@
+# Collection Detail & Document/Chunk Inspector (MEM-COL-S02):
+# Master-detail explorer of collection files/pages, per-page index state,
+# extracted Q&A/section chunks, vector inspection, question dimension
+# customization, ontology attachment & storage metrics, and Reindex modal.
+
+view collection "Collection Detail"
+
+import "widgets/frame"
+import "widgets/reindex_modal"
+
+use hero_memory.registry
+use hero_memory.stats
+use hero_memory.ontology
+use hero_memory.qa
+use hero_memory.vectors
+
+state ws: string = "default" route
+state sid: string = "fz01" route
+state page: string = "" route
+state tab: string = "files" route
+state file_q: string = "" route
+state reindexing: bool = false
+state inspect_vec_id: string = ""
+state custom_dims: [string] = []
+state dims_edited: bool = false
+state confirm_dims: bool = false
+state files_sid: string = ""
+state raw_files: [{name: string, kind: string, size_bytes: int, etag: string}] = []
+
+let cur_ws = ws == "" ? "default" : ws
+let cur_sid = sid == "" ? "fz01" : sid
+
+query col = hero_memory.registry.collection_get(sid=cur_sid)
+    remote
+query col_sts = hero_memory.registry.collection_status(req={workspace=cur_ws, sids=[cur_sid]})
+    remote
+query page_sts = hero_memory.registry.collection_pages_status(req={workspace=cur_ws, collection=cur_sid})
+    remote
+query vstats = hero_memory.stats.stats(req={workspace=cur_ws, collection=cur_sid})
+    remote
+query ostats = hero_memory.ontology.ontology_stats(req={workspace=cur_ws, collection=cur_sid})
+    remote
+query sel_q = hero_memory.registry.selection_get(collection=cur_sid)
+    remote
+query all_dims = hero_memory.registry.dimension_list_full()
+    remote
+
+action load_files(s: string) = call hero_memory.registry.collection_files(sid=s)
+    remote
+    # The files of a collection left meanwhile are not shown under this one.
+    on ok
+        if s == cur_sid
+            set files_sid = s
+            set raw_files = result.?files.orValue([]).map(f, {name=f.?name.orValue(""), kind=string(f.kind), size_bytes=f.?size_bytes.orValue(0), etag=f.?etag.orValue("")})
+    on err: toast error err.message
+
+let pst_rows = page_sts.?value.?pages.orValue([])
+let status_pages = pst_rows.map(p, {name=p.?page.orValue(""), kind="page", size_bytes=0, etag="", pstatus=string(p.?status.orValue("indexed")), pairs=p.?pairs.orValue(0)}).filter(p, p.name != "")
+let loaded_for_this = files_sid == cur_sid && size(raw_files) > 0
+let combined_files = loaded_for_this ? raw_files.map(f, {name=f.name, kind=f.kind, size_bytes=f.size_bytes, etag=f.etag, pstatus=pst_rows.filter(p, p.?page.orValue("") == f.name).map(p, string(p.?status.orValue("indexed"))).first().orValue(""), pairs=pst_rows.filter(p, p.?page.orValue("") == f.name).map(p, p.?pairs.orValue(0)).first().orValue(0)}) : status_pages
+
+let page_names = combined_files.filter(f, f.kind == "page").map(f, f.name)
+let eff_page = page != "" ? page : page_names.first().orValue("")
+
+query page_qa = hero_memory.qa.qa_list(req={workspace=cur_ws, collection=cur_sid, page=eff_page})
+    when eff_page != ""
+    remote
+query page_doc = hero_memory.registry.collection_page(req={sid=cur_sid, page=eff_page})
+    when eff_page != ""
+    remote
+query vec_detail = hero_memory.vectors.vectors_get(req={workspace=cur_ws, collection=cur_sid, id=inspect_vec_id})
+    when inspect_vec_id != ""
+    remote
+
+let idx_status = col_sts.?value.orValue([]).map(s, string(s.?status.orValue("not_indexed"))).first().orValue("not_indexed")
+let pairs_total = col_sts.?value.orValue([]).map(s, s.?pairs.orValue(0)).first().orValue(0)
+let fq = file_q.trim().lowerAscii()
+let filtered_files = combined_files.filter(f, fq == "" || f.name.lowerAscii().contains(fq))
+
+let chosen_dims = sel_q.?value.?dimensions.orValue(col.?value.?chosen.orValue([]))
+let has_custom_dims = size(chosen_dims) > 0
+let base_dims = has_custom_dims ? chosen_dims : col.?value.?dimensions.orValue([])
+let active_dim_names = dims_edited ? custom_dims : base_dims
+let col_name = col.?value.?name.orValue(cur_sid)
+let pairs_list = page_qa.?value.?pairs.orValue([])
+let sel_bytes = filtered_files.filter(f, f.name == eff_page).map(f, f.size_bytes).first().orValue(0)
+let sel_etag = filtered_files.filter(f, f.name == eff_page).map(f, f.etag).first().orValue("")
+
+action fix_dups = call hero_memory.registry.collection_fix_duplicates(sid=cur_sid)
+    remote
+    confirm {title="Resolve duplicate pages in " + col_name + "?", effect="Runs hero_memory duplicate resolution on this collection.", object=[["Collection", col_name], ["SID", cur_sid]], verb="Fix Duplicates", tone="primary"}
+    on ok
+        toast ok "Resolved duplicate entries"
+        reload col
+        load_files(s=cur_sid)
+    on err: toast error err.message
+
+action save_dims = call hero_memory.registry.selection_set(req={collection=cur_sid, dimensions=active_dim_names})
+    remote
+    on ok
+        set dims_edited = false
+        set confirm_dims = false
+        toast ok "Saved custom question dimensions for collection"
+        reload sel_q
+        reload col
+        reload col_sts
+    on err: toast error err.message
+
+action reset_dims = call hero_memory.registry.selection_delete(collection=cur_sid)
+    remote
+    confirm {title="Reset dimensions to collection-type defaults?", effect="Removes the per-collection override so it inherits its collection type's default dimensions.", object=[["Collection", col_name]], verb="Reset to Defaults", tone="primary"}
+    on ok
+        set dims_edited = false
+        toast ok "Reverted to collection-type default dimensions"
+        reload sel_q
+        reload col
+    on err: toast error err.message
+
+MemFrame active="collection" ws=cur_ws dirty=dims_edited crumbs=[{label="Collections", to=("collections?ws=" + cur_ws)}, {label=col_name, to=""}]
+    on workspace_change: set ws = ws
+    PageHead col_name sub=(col.?value.?collection_type.orValue("docs") + " · SID " + cur_sid + " · " + col.?value.?path.orValue(""))
+        MemStatusPill idx_status
+        if string(col.?value.?state.orValue("ok")) == "error" || idx_status == "conflict"
+            Button "Fix Duplicates" icon="check" size=sm disabled=fix_dups.running
+                on click: fix_dups()
+        Button "Open Reader" icon="doc" size=sm disabled=(eff_page == "")
+            on click: go reader(ws=cur_ws, sid=cur_sid, page=eff_page)
+        Button "Graph" icon="expand" size=sm
+            on click: go graph(ws=cur_ws, col=cur_sid)
+        Button "Q&A Set" icon="tasks" size=sm
+            on click: go qa_detail(ws=cur_ws, col=cur_sid)
+        Button "Reindex…" icon="refresh" tone=primary size=sm
+            on click: set reindexing = true
+
+    LoadError of=col method="hero_memory.registry.collection_get" retry=true
+        on retry
+            reload col
+            reload page_sts
+            reload col_sts
+            load_files(s=cur_sid)
+
+    if size(col.?value.?errors.orValue([])) > 0
+        Banner ("Collection errors: " + col.?value.?errors.orValue([]).join("; ")) tone=danger
+
+    if col_sts.?value.hasValue() && pairs_total == 0
+        Text "No Q&A pairs extracted yet." tone=mut size=14
+    Dashboard min=190
+        StatCard "Pages & Assets" value=(string(col.?value.?pages.orValue(0)) + " pages") hint=(string(col.?value.?files.orValue(0)) + " total files") loading=(col.loading && !col.?value.hasValue())
+        StatCard "Extracted Q&A Pairs" value=string(pairs_total) hint=(has_custom_dims ? "Custom dimensions" : "Type default dimensions") href=("qa_detail?ws=" + cur_ws + "&col=" + cur_sid) loading=(col_sts.loading && !col_sts.?value.hasValue())
+        StatCard "Vector Storage" value=(string(vstats.?value.?documents.?in_storage.orValue(0)) + " vecs") hint=(vstats.?value.?config.?embedding_precision.orValue("f32") + " · " + string(vstats.?value.?config.?embed_dim.orValue(768)) + "d · " + string(vstats.?value.?storage.?db_mb.orValue(0.0)) + " MB") loading=(vstats.loading && !vstats.?value.hasValue())
+        StatCard "Knowledge Graph" value=(string(ostats.?value.?node_count.orValue(0)) + " nodes") hint=(string(ostats.?value.?edge_count.orValue(0)) + " relations · " + string(size(ostats.?value.?attached.orValue([]))) + " ontologies") href=("graph?ws=" + cur_ws + "&col=" + cur_sid) loading=(ostats.loading && !ostats.?value.hasValue())
+
+    Segmented ["files", "dimensions", "storage"] labels=["Documents & Chunks (" + string(size(combined_files)) + ")", "Question Dimensions (" + string(size(active_dim_names)) + ")", "Storage & Ontologies"] value<=>tab
+
+    if tab == "dimensions"
+        Card padding=4
+            Column gap=3
+                Row gap=2 align=center wrap=true
+                    Heading "Extraction Dimensions" size=16.0
+                    Pill (has_custom_dims ? "Custom override" : "Inherited from " + col.?value.?collection_type.orValue("docs")) tone=(has_custom_dims ? "accent" : "neutral")
+                    if page_sts.?value.?dims_changed.orValue(false)
+                        Pill "Dimensions changed since last extract" tone=warning
+                    Spacer
+                    if has_custom_dims
+                        Button "Reset to Type Defaults" size=sm disabled=reset_dims.running
+                            on click: reset_dims()
+                    Button "Save Selection" tone=primary size=sm disabled=(!dims_edited || save_dims.running)
+                        on click: set confirm_dims = true
+                Text "Select which question sets guide LLM Q&A extraction for pages in this collection." tone=mut size=14
+                if all_dims.loading && !all_dims.?value.hasValue()
+                    Skeleton rows=4
+                else
+                    Row gap=2 wrap=true
+                        for d in all_dims.?value.orValue([]) key d.name max 60
+                            Chip (d.name + " (" + string(size(d.questions)) + ")") on=(d.name in active_dim_names)
+                                on click
+                                    set custom_dims = (d.name in active_dim_names ? active_dim_names.filter(x, x != d.name) : active_dim_names + [d.name])
+                                    set dims_edited = true
+                    Divider
+                    for d in all_dims.?value.orValue([]).filter(x, x.name in active_dim_names) key d.name max 30
+                        Card padding=3
+                            Column gap=1
+                                Row gap=2 align=center
+                                    El d.name tag="b"
+                                    Text d.description tone=mut size=14
+                                for qtxt in d.questions key qtxt max 4
+                                    Text ("• " + qtxt) size=14 tone=mut
+
+    elif tab == "storage"
+        Row gap=4 wrap=true
+            Card padding=4
+                Column gap=2
+                    Heading "Vector & HNSW Storage" size=16.0
+                    KeyValue [["Workspace", cur_ws], ["Collection Key", cur_sid], ["Index Exists", vstats.?value.?exists.orValue(false) ? "Yes" : "No"], ["Dimensions", string(vstats.?value.?config.?embed_dim.orValue(768))], ["Precision", vstats.?value.?config.?embedding_precision.orValue("—")], ["Quality Tier", string(vstats.?value.?config.?quality_level.orValue(0))], ["Vectors in RAM", string(vstats.?value.?documents.?in_memory.orValue(0))], ["Vectors on Disk", string(vstats.?value.?documents.?in_storage.orValue(0))], ["RAM Footprint", string(vstats.?value.?memory.?vectors_mb.orValue(0.0)) + " MB"], ["DB Footprint", string(vstats.?value.?storage.?db_mb.orValue(0.0)) + " MB"]]
+            Card padding=4
+                Column gap=2
+                    Heading "Ontology & Graph Attachment" size=16.0
+                    KeyValue [["Attached Schemas", size(ostats.?value.?attached.orValue([])) > 0 ? ostats.?value.?attached.orValue([]).join(", ") : "Default for type"], ["Extracted With", size(ostats.?value.?extracted_with.orValue([])) > 0 ? ostats.?value.?extracted_with.orValue([]).join(", ") : "—"], ["Concept Nodes", string(ostats.?value.?node_count.orValue(0))], ["Relationship Edges", string(ostats.?value.?edge_count.orValue(0))], ["Source Pages", string(ostats.?value.?source_count.orValue(0))]]
+                    Row gap=2
+                        Button "Open Graph Explorer" icon="expand" size=sm
+                            on click: go graph(ws=cur_ws, col=cur_sid)
+                        Button "Browse Triples" icon="rows" size=sm
+                            on click: go ontologies(ws=cur_ws, col=cur_sid)
+
+    else
+        El style="display:grid;grid-template-columns:minmax(260px, 340px) minmax(0, 1fr);gap:16px;align-items:start"
+            Card padding=3
+                Column gap=2
+                    Row gap=2 align=center
+                        Heading "Document Tree & Files" size=15.0
+                        Spacer
+                        Button (load_files.running ? "Scanning…" : "Scan Files") icon="refresh" size=sm disabled=load_files.running
+                            on click: load_files(s=cur_sid)
+                    # Raised over the list scrolled under it, so it keeps its taps (#29).
+                    El style="display:flex;flex-direction:column;position:relative;z-index:2"
+                        TextInput value<=>file_q placeholder="Filter files…" label="Filter collection files"
+                    if page_sts.loading && size(combined_files) == 0
+                        Skeleton rows=6
+                    elif size(filtered_files) == 0
+                        EmptyState "No matching files in this collection"
+                    else
+                        El style="max-height:540px;overflow:auto;display:flex;flex-direction:column;gap:4px"
+                            for f in filtered_files key f.name max 300
+                                El tag="button" class=(f.name == eff_page ? "ni on" : "ni") label=("Select " + f.name) style="display:flex;align-items:center;justify-content:space-between;gap:8px;text-align:left;width:100%"
+                                    on click: set page = f.name
+                                    Column gap=0
+                                        El f.name tag="span" style="word-break:break-all;font-size:13px"
+                                        Text (f.kind + (f.size_bytes > 0 ? " · " + string(f.size_bytes) + " B" : "")) tone=faint size=11
+                                    Row gap=1 align=center
+                                        if f.pairs > 0
+                                            Pill (string(f.pairs) + " Q&A") tone=info
+                                        elif f.pstatus != ""
+                                            Pill f.pstatus tone=(f.pstatus == "indexed" ? "success" : "warning")
+
+            Column gap=3
+                if eff_page == ""
+                    EmptyState "Select a page from the file list on the left to inspect its Markdown source and extracted Q&A / vector chunks."
+                else
+                    Card padding=4
+                        Column gap=2
+                            Row gap=2 align=center wrap=true
+                                Heading eff_page size=16.0
+                                if sel_bytes > 0 || sel_etag != ""
+                                    Text ((sel_bytes > 0 ? string(sel_bytes) + " B · " : "") + (sel_etag != "" ? "etag " + sel_etag : "")) tone=mut size=14 mono=true
+                                Spacer
+                                Button "Full Document Reader" icon="doc" size=sm
+                                    on click: go reader(ws=cur_ws, sid=cur_sid, page=eff_page)
+                            if page_doc.loading && !page_doc.?value.hasValue()
+                                Skeleton rows=4
+                            elif page_doc.?error.hasValue()
+                                LoadError of=page_doc method="hero_memory.registry.collection_page" retry=true
+                                    on retry: reload page_doc
+                            else
+                                El style="max-height:240px;overflow:auto;padding:10px;border-radius:8px;background:var(--well)"
+                                    Markdown page_doc.?value.?content.orValue("")
+
+                    Card padding=4
+                        Column gap=3
+                            Row gap=2 align=center
+                                Heading ("Extracted Q&A & Chunks (" + string(size(pairs_list)) + ")") size=16.0
+                                Spacer
+                                if size(pairs_list) == 0
+                                    Button "Extract Q&A…" icon="play" size=sm
+                                        on click: set reindexing = true
+                            if page_qa.loading && !page_qa.?value.hasValue()
+                                Skeleton rows=3
+                            elif size(pairs_list) == 0
+                                EmptyState "No extracted Q&A pairs for this page yet. Run incremental Q&A extraction in Reindex… to generate grounded question-answer pairs."
+                            else
+                                for p in pairs_list key p.id max 80
+                                    Card padding=3
+                                        Column gap=1
+                                            Row gap=2 align=center wrap=true
+                                                Code p.id
+                                                if p.?dimension.orValue("") != ""
+                                                    Pill p.?dimension.orValue("") tone=accent
+                                                Text (string(size(p.?answer.orValue(""))) + " chars") tone=faint size=14
+                                                Spacer
+                                                Button "Inspect Vector" size=sm
+                                                    on click: set inspect_vec_id = p.id
+                                            if p.?question.orValue("") != ""
+                                                El p.?question.orValue("") tag="b"
+                                            Text p.?answer.orValue("") tone=mut size=14
+
+    for k in [cur_sid].filter(x, x != files_sid && !load_files.running) key k max 1
+        Debounce k
+            on settle: load_files(s=cur_sid)
+
+    ReindexModal open=reindexing ws=cur_ws sids=[cur_sid] label=(col_name + " (" + cur_sid + ")")
+        on close: set reindexing = false
+        on started
+            set reindexing = false
+            reload col_sts
+            reload page_sts
+
+    Confirm open=confirm_dims title=("Save custom dimensions for " + col_name + "?") effect="Updating dimensions marks this collection's Q&A fingerprint as changed until re-extracted." object=[["Collection", col_name], ["Dimensions", active_dim_names.join(", ")]] verb="Save Dimensions" tone=primary
+        on confirm: save_dims()
+        on cancel: set confirm_dims = false
+
+    Drawer title=("Vector & Chunk Record · " + inspect_vec_id) open=(inspect_vec_id != "") width=460
+        on close: set inspect_vec_id = ""
+        if vec_detail.loading
+            Skeleton rows=4
+        elif vec_detail.?error.hasValue()
+            LoadError of=vec_detail method="hero_memory.vectors.vectors_get" retry=true
+                on retry: reload vec_detail
+        else
+            Column gap=3
+                KeyValue [["ID", vec_detail.?value.?id.orValue(inspect_vec_id)], ["Collection", vec_detail.?value.?collection.orValue(cur_sid)], ["Dimensions", string(vec_detail.?value.?dimensions.orValue(0))], ["Sample Values", (size(vec_detail.?value.?vector.orValue([])) > 8 ? vec_detail.?value.?vector.orValue([]).slice(0, 8) : vec_detail.?value.?vector.orValue([])).map(v, string(v)).join(", ") + " …"]]
+                Heading "Embedded Passage Text" size=14.0
+                Card padding=3
+                    Text vec_detail.?value.?text.orValue("(no text stored in vector row)")

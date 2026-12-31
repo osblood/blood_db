@@ -1,0 +1,215 @@
+# Q&A Inspector, Evaluation & JSON Export (MEM-QA-S02, MEM-QA-R05):
+# Inspects extracted Q&A pairs by collection & dimension, semantic/keyword
+# search (`qa_search`), curation verification chips (`Verified`, `Flagged`),
+# live Retrieval Rank Evaluation against ground-truth answers, JSON Export
+# via `Download` (`save`), single-pair delete (`index_delete`), and `qa_purge`.
+
+view qa_detail "Q&A Inspector"
+
+import "widgets/frame"
+
+use hero_memory.memory
+use hero_memory.qa
+use hero_memory.index
+
+state ws: string = "default" route
+state col: string = "" route
+state dim: string = "" route
+state q: string = "" route
+state filter: string = "all" route
+
+state verified_ids: [string] = []
+state flagged_ids: [string] = []
+state eval_id: string = ""
+state eval_q: string = ""
+state eval_gt: string = ""
+state eval_rank: int = -1
+state eval_top_score: number = 0.0
+state eval_top_ans: string = ""
+state del_pair_id: string = ""
+state confirm_purge: bool = false
+
+let cur_ws = ws == "" ? "default" : ws
+
+query facets = hero_memory.memory.search_facets(workspace=cur_ws)
+    remote
+
+let fcols = facets.?value.?collections.orValue([]).filter(c, c.pairs > 0)
+let all_fcols = facets.?value.?collections.orValue([])
+let eff_col = col != "" ? col : fcols.map(c, c.sid).first().orValue(all_fcols.map(c, c.sid).first().orValue("fz01"))
+let fdims = facets.?value.?dimensions.orValue([])
+
+let sq = q.trim()
+
+query list_all = hero_memory.qa.qa_list(req={workspace=cur_ws, collection=eff_col})
+    when eff_col != "" && sq == "" && dim == ""
+    remote
+
+query list_dim = hero_memory.qa.qa_list(req={workspace=cur_ws, collection=eff_col, dimension=dim})
+    when eff_col != "" && sq == "" && dim != ""
+    remote
+
+query search_q = hero_memory.qa.qa_search(req={workspace=cur_ws, query=sq, collections=[eff_col], dimensions=(dim != "" ? [dim] : []), rerank=true, top_k=60})
+    when eff_col != "" && sq != ""
+    remote
+
+let raw_list_all = dim != "" ? list_dim.?value.?pairs.orValue([]) : list_all.?value.?pairs.orValue([])
+let raw_list_total = size(raw_list_all)
+let raw_list_cap = raw_list_total > 100 ? raw_list_all.slice(0, 100) : raw_list_all
+let from_list = raw_list_cap.map(p, {id=p.id, page=p.?page.orValue(""), dim=p.?dimension.orValue(""), question=p.?question.orValue(""), answer=p.?answer.orValue(""), score=0.0})
+let raw_hits_all = search_q.?value.?hits.orValue([])
+let raw_hits_cap = size(raw_hits_all) > 60 ? raw_hits_all.slice(0, 60) : raw_hits_all
+let from_search = raw_hits_cap.filter(h, h.?kind.orValue("qa") == "qa" || h.?question.orValue("") != "").map(h, {id=h.id, page=h.id.split("::").first().orValue("").replace(eff_col + "/", ""), dim=h.?dimension.orValue(""), question=h.?question.orValue(""), answer=h.?answer.orValue(""), score=h.?score.orValue(0.0)})
+
+let base_pairs = sq != "" ? from_search : from_list
+let shown_pairs = base_pairs.filter(p, filter == "verified" ? (p.id in verified_ids) : filter == "flagged" ? (p.id in flagged_ids) : true)
+let export_cap = size(shown_pairs) > 100 ? shown_pairs.slice(0, 100) : shown_pairs
+
+let col_opts = all_fcols.map(c, c.sid)
+let col_labels = all_fcols.map(c, c.name + " (" + c.sid + " · " + string(c.pairs) + " pairs)")
+let dim_opts = [""] + fdims.map(d, d.name)
+let dim_labels = ["All dimensions"] + fdims.map(d, d.name + " (" + string(d.count) + ")")
+
+let export_name = eff_col + (dim != "" ? "_" + dim : "") + "_qa.json"
+let export_json = json.encode({workspace=cur_ws, collection=eff_col, dimension=dim, total_in_collection=raw_list_total, count=size(shown_pairs), pairs=export_cap})
+
+action run_eval = call hero_memory.qa.qa_search(req={workspace=cur_ws, query=eval_q, collections=[eff_col], rerank=true, top_k=5})
+    remote
+    on ok
+        set eval_rank = result.?hits.orValue([]).map(h, h.id).indexOf(eval_id)
+        set eval_top_score = result.?hits.orValue([]).map(h, h.?score.orValue(0.0)).first().orValue(0.0)
+        set eval_top_ans = result.?hits.orValue([]).map(h, h.?answer.orValue("")).first().orValue("")
+    on err: toast error err.message
+
+action delete_pair = call hero_memory.index.index_delete(req={workspace=cur_ws, collection=eff_col, id=del_pair_id})
+    remote
+    on ok
+        toast ok ("Removed pair " + del_pair_id + " from vector index")
+        set del_pair_id = ""
+        reload list_all
+        reload list_dim
+    on err: toast error err.message
+
+action purge_qa = call hero_memory.qa.qa_purge(req={workspace=cur_ws, collection=eff_col, dimension=dim})
+    remote
+    on ok
+        set confirm_purge = false
+        toast ok ("Purged " + string(result.?removed.orValue(0)) + " Q&A pairs")
+        reload list_all
+        reload list_dim
+        reload facets
+    on err: toast error err.message
+
+MemFrame active="qa_detail" ws=cur_ws count=size(shown_pairs) crumbs=[{label="Question Sets", to=("qa?ws=" + cur_ws)}, {label=("Pairs · " + eff_col), to=""}]
+    on workspace_change: set ws = ws
+    PageHead "Q&A Pairs Inspector & Evaluation" sub=("Curate, evaluate retrieval accuracy, and export Q&A datasets as JSON in " + cur_ws)
+        Download export_name label="Export JSON" text=export_json mime="application/json"
+        if eff_col.startsWith("test_")
+            Button "Purge Q&A…" icon="trash" tone=danger size=sm
+                on click: set confirm_purge = true
+        else
+            Button "Purge Q&A…" icon="trash" size=sm
+                on click: set confirm_purge = true
+
+    Row gap=2 align=center wrap=true
+        if size(col_opts) > 0
+            Select col_opts labels=col_labels value=eff_col width="250px"
+                on change: set col = value
+        Select dim_opts labels=dim_labels value<=>dim width="190px"
+        TextInput value<=>q placeholder="Semantic search across Q&A pairs… (/)" find=true grow=true label="Search Q&A pairs"
+        if q != "" || dim != "" || filter != "all"
+            Button "Clear" size=sm
+                on click
+                    set q = ""
+                    set dim = ""
+                    set filter = "all"
+
+    Row gap=2 align=center wrap=true
+        Chip ("All (" + string(size(base_pairs)) + ")") on=(filter == "all")
+            on click: set filter = "all"
+        Chip ("Verified (" + string(size(verified_ids)) + ")") on=(filter == "verified")
+            on click: set filter = "verified"
+        Chip ("Flagged (" + string(size(flagged_ids)) + ")") on=(filter == "flagged")
+            on click: set filter = "flagged"
+        Spacer
+        Text ("Showing " + string(size(shown_pairs)) + " pairs (max 100 rendered)") tone=mut size=14
+
+    LoadError of=list_all method="hero_memory.qa.qa_list" retry=true
+        on retry: reload list_all
+    LoadError of=list_dim method="hero_memory.qa.qa_list" retry=true
+        on retry: reload list_dim
+    LoadError of=search_q method="hero_memory.qa.qa_search" retry=true
+        on retry: reload search_q
+
+    if (list_all.loading || list_dim.loading || search_q.loading) && size(shown_pairs) == 0
+        Skeleton rows=6
+    elif size(shown_pairs) == 0
+        EmptyState "No Q&A pairs match the active collection, dimension, or curation filter."
+    else
+        Column gap=2
+            for p in shown_pairs key p.id max 100
+                Card padding=4
+                    Column gap=2
+                        Row gap=2 align=center wrap=true
+                            if p.dim != ""
+                                Pill p.dim tone=accent
+                            if p.score > 0.0
+                                Badge ("score " + string(math.round(p.score * 1000.0) / 1000.0)) tone=info
+                            if p.id in verified_ids
+                                Badge "✓ verified" tone=success
+                            if p.id in flagged_ids
+                                Badge "⚑ flagged" tone=warning
+                            if p.page != ""
+                                Link (eff_col + "/" + p.page)
+                                    on click: go reader(ws=cur_ws, sid=eff_col, page=p.page, highlight=p.question)
+                            Spacer
+                            Button (p.id in verified_ids ? "Unverify" : "Verify") icon="check" size=sm tone=(p.id in verified_ids ? "primary" : "neutral")
+                                on click
+                                    set verified_ids = (p.id in verified_ids ? verified_ids.filter(x, x != p.id) : verified_ids + [p.id])
+                                    set flagged_ids = flagged_ids.filter(x, x != p.id)
+                            Button (p.id in flagged_ids ? "Unflag" : "Flag") size=sm
+                                on click
+                                    set flagged_ids = (p.id in flagged_ids ? flagged_ids.filter(x, x != p.id) : flagged_ids + [p.id])
+                                    set verified_ids = verified_ids.filter(x, x != p.id)
+                            Button "Evaluate" icon="play" size=sm
+                                on click
+                                    set eval_id = p.id
+                                    set eval_q = p.question
+                                    set eval_gt = p.answer
+                                    set eval_rank = -1
+                                    run_eval()
+                            if eff_col.startsWith("test_")
+                                Button "Delete" icon="trash" size=sm tone=danger
+                                    on click: set del_pair_id = p.id
+                        El p.question tag="b"
+                        Text p.answer size=14 tone=mut
+
+    Confirm open=(del_pair_id != "") title="Delete Q&A Vector Entry?" effect="Removes this Q&A pair from the active workspace vector index." object=[["Pair ID", del_pair_id], ["Collection", eff_col], ["Workspace", cur_ws]] verb="Delete Pair" tone=danger
+        on confirm: delete_pair()
+        on cancel: set del_pair_id = ""
+
+    Confirm open=confirm_purge title=("Purge Q&A Pairs in " + eff_col + "?") effect="Deletes extracted Q&A pairs and clears extraction stamps so the next run re-extracts from source Markdown." object=[["Collection", eff_col], ["Dimension", dim != "" ? dim : "ALL"], ["Workspace", cur_ws]] verb="Purge Q&A" tone=danger type=eff_col
+        on confirm: purge_qa()
+        on cancel: set confirm_purge = false
+
+    Drawer title="Q&A Retrieval Evaluation" open=(eval_id != "") width=500
+        on close: set eval_id = ""
+        Column gap=3
+            KeyValue [["Target Pair ID", eval_id], ["Collection", eff_col], ["Workspace", cur_ws]]
+            Card padding=3
+                Column gap=1
+                    Text "Test Question" tone=mut size=12
+                    El eval_q tag="b"
+            if run_eval.running
+                Skeleton rows=4
+            elif eval_rank >= 0
+                Banner ("PASS · Ground-truth pair retrieved at Rank #" + string(eval_rank + 1) + " (top score " + string(math.round(eval_top_score * 1000.0) / 1000.0) + ")") tone=success
+            else
+                Banner ("MISS in Top-5 · Top retrieved score " + string(math.round(eval_top_score * 1000.0) / 1000.0)) tone=warning
+            Heading "Ground-Truth Answer" size=14.0
+            Card padding=3
+                Text eval_gt size=14
+            if eval_top_ans != ""
+                Heading "Top Retrieved Answer" size=14.0
+                Card padding=3
+                    Text eval_top_ans size=14 tone=mut

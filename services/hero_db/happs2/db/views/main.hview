@@ -1,0 +1,181 @@
+# Databases Overview & Inventory (DB-KEY-S01):
+# Lists all open databases (0..999), highlights active DB context, locks db 0
+# against deletion/flushing (DB-KEY-R03), creates isolated databases with
+# server-key encryption control, and deletes non-zero databases with typed
+# confirmation (UI-R07).
+
+view main "Databases"
+
+import "widgets/frame"
+
+use hero_db.kvs
+use hero_db.system
+use hero_db.ontologydb
+use hero_db.vectordb
+
+state db: int = 0 route
+state find_q: string = ""
+state show_create: bool = false
+state auto_index: bool = false
+state new_db_num: int = 1
+state new_db_enc: bool = true
+state del_open: bool = false
+state del_target: int = -1
+
+query health = hero_db.system.server_health()
+    refresh every 15s
+query dbs = hero_db.kvs.database_list()
+    refresh every 15s
+query rinfo = hero_db.kvs.redis_info()
+    refresh every 15s
+query ks = hero_db.system.server_info(req={db=db, section="keyspace"})
+    refresh every 15s
+query ontos = hero_db.ontologydb.ontology_list(req={db=db})
+    refresh every 30s
+query vecs = hero_db.vectordb.vector_list(req={db=db})
+    refresh every 30s
+
+fn parse_keys(txt: string) -> int = txt.contains("keys=") ? int(txt.split("keys=").slice(1, 2).first().orValue("0").split(",").first().orValue("0").split("\r").first().orValue("0").split("\n").first().orValue("0")) : 0
+fn fmt_bytes(b: int) -> string = b >= 1073741824 ? string(b / 1073741824) + "." + string((b % 1073741824) / 107374182) + " GB" : b >= 1048576 ? string(b / 1048576) + "." + string((b % 1048576) / 104858) + " MB" : b >= 1024 ? string(b / 1024) + " KB" : string(b) + " B"
+
+let raw_list = dbs.?value.?databases.orValue([])
+let has_zero = raw_list.exists(d, d.number == 0)
+let zero_row = [{number=0, name="db0 (administrative)", status="active"}].filter(z, !has_zero)
+let all_rows = (zero_row + raw_list).map(d, {number=d.number, label="db " + string(d.number), name=(d.number == 0 ? "Administrative & Primary Store" : d.name), status=d.status, role=(d.number == 0 ? "Protected Admin" : "Isolated Store"), active=(d.number == db)})
+let cur_keys = ks.?value.hasValue() ? parse_keys(ks.?value.orValue("")) : 0
+let onto_cnt = size(ontos.?value.?ontologies.orValue([]))
+let vec_cnt = size(vecs.?value.?details.orValue([]))
+# The Navigator's own "too many calls at once" (-33003) says nothing
+# of the service (UX 17 Dec re-test 2, as Proc).
+let down = dbs.?error.hasValue() && dbs.?error.?code.orValue(0) != -33003 && !dbs.?value.hasValue()
+let keys_href = db > 0 ? "keys?db=" + string(db) : "keys"
+let ontos_href = db > 0 ? "ontologies?db=" + string(db) : "ontologies"
+let vecs_href = db > 0 ? "vectors?db=" + string(db) : "vectors"
+let sys_href = db > 0 ? "sys_health?db=" + string(db) : "sys_health"
+
+action create_fixed() = call hero_db.kvs.database_create(req={db=new_db_num, encrypted=new_db_enc})
+    on ok
+        set show_create = false
+        set db = result
+        reload dbs
+        reload ks
+        toast ok ("Created and selected db " + string(result))
+    on err: toast error ("database_create: " + err.message)
+
+action create_auto() = call hero_db.kvs.database_create(req={encrypted=new_db_enc})
+    on ok
+        set show_create = false
+        set db = result
+        reload dbs
+        reload ks
+        toast ok ("Allocated and selected db " + string(result))
+    on err: toast error ("database_create: " + err.message)
+
+action drop_db() = call hero_db.kvs.database_delete(db=del_target)
+    on ok
+        if db == del_target: set db = 0
+        toast ok ("Deleted database db " + string(del_target))
+        set del_open = false
+        set del_target = -1
+        reload dbs
+        reload ks
+    on err: toast error ("database_delete: " + err.message)
+
+DbFrame active="main" db=db
+    on switch_db: set db = to_db
+    PageHead "Databases" sub=("Logical database inventory (0..999) · Active context: db " + string(db))
+        Row gap=2 align=center
+            Button "Refresh" icon="refresh"
+                on click
+                    reload dbs
+                    reload health
+                    reload ks
+            Button "Browse Keys" icon="search"
+                on click: browse keys_href
+            Button "Create Database" tone=primary icon="plus"
+                on click
+                    set auto_index = false
+                    set new_db_num = db > 0 ? db : 1
+                    set show_create = true
+
+    # hero_db not answering: said first, where a phone sees it, and the
+    # figures below say "—" instead of 0 (they read as an empty, healthy store).
+    if down
+        LoadError of=dbs title="Could not reach hero_db" method="hero_db.kvs.database_list" retry=true
+            on retry
+                reload dbs
+                reload health
+                reload ks
+    # Summary KPIs for the server & active database (DB-KEY-S01).
+    Dashboard columns=4
+        StatCard label="Open Databases" value=(down ? "—" : string(size(all_rows))) hint="allocated of 1,000 slots (0..999)" tone="info" word="slots" loading=(!dbs.?value.hasValue() && dbs.loading)
+        StatCard label=("Keys in db " + string(db)) value=(down ? "—" : string(cur_keys)) hint=(db == 0 ? "protected admin store" : "isolated keyspace") tone="info" word=(db == 0 ? "locked" : "open") href=keys_href loading=(!ks.?value.hasValue() && ks.loading)
+        StatCard label=("Schemas & Vectors") value=(down ? "—" : string(onto_cnt) + " / " + string(vec_cnt)) hint=("ontologies / HNSW in db " + string(db)) tone="success" word=(down ? "" : "ready") href=vecs_href loading=(vecs.loading && !vecs.?value.hasValue())
+        StatCard label="Memory Used" value=(down ? "—" : fmt_bytes(health.?value.?used_memory_bytes.orValue(0))) hint=("uptime " + rinfo.?value.?stats.?uptime.orValue(string(health.?value.?uptime_secs.orValue(0)) + "s")) href=sys_href loading=(!health.?value.hasValue() && health.loading)
+
+    Card title=("Allocated Databases · " + string(size(all_rows)))
+        Column gap=3
+            Note "Database 0 is locked against deletion and bulk flushing (DB-KEY-R03). Switch context to inspect keys, graphs, ontologies, or vectors in any database 0..999."
+            if dbs.loading && size(raw_list) == 0
+                Skeleton rows=4
+            elif dbs.?error.hasValue()
+                Text "The list shows once hero_db answers (see above)." tone=mut size=14
+            else
+                Table all_rows as row key=string(row.number) find<=>find_q placeholder="Filter databases by index, name, or role…" page_size=20
+                    Col "Index" width="110px"
+                        Row gap=1 align=center
+                            Text row.label weight=bold mono=true
+                            if row.number == 0
+                                Icon "lock" size=13
+                    Col "Name / Role"
+                        Row gap=2 align=center
+                            Text row.name
+                            Pill row.role tone=(row.number == 0 ? "info" : "neutral")
+                    Col "Status" width="120px"
+                        Pill row.status tone=(row.status == "active" ? "success" : "neutral")
+                    Col "Context" width="120px"
+                        if row.active
+                            Pill "Active" tone=accent
+                        else
+                            Text "—" tone=faint
+                    Col "Actions" width="290px" sort=false
+                        Row gap=1 justify=end
+                            if !row.active
+                                # Not purple: one primary per page (Create Database).
+                                Button "Select" size=sm
+                                    on click: set db = row.number
+                            else
+                                Button "Selected" size=sm disabled=true
+                            Button "Keys" size=sm
+                                on click: browse (row.number > 0 ? "keys?db=" + string(row.number) : "keys")
+                            if row.number == 0
+                                Button "Locked" size=sm icon="lock" disabled=true
+                            else
+                                Button "Delete" size=sm tone=danger icon="trash"
+                                    on click
+                                        set del_target = row.number
+                                        set del_open = true
+
+    Modal "Create Isolated Database" open=show_create width=460
+        on close: set show_create = false
+        Column gap=3
+            Note "Allocate a logical database (1..999). Encryption setting is durable for the lifetime of the database."
+            Switch "Auto-assign lowest free database index" value<=>auto_index
+            if !auto_index
+                Field "Database index (1..999)" error=(new_db_num < 1 || new_db_num > 999 ? "Choose an index between 1 and 999 (db 0 is reserved)." : "")
+                    NumberInput value<=>new_db_num min=1 max=999 step=1 width="160px"
+            Switch "Encrypt at rest with server key" value<=>new_db_enc
+        slot actions
+            Button "Cancel"
+                on click: set show_create = false
+            Button (auto_index ? "Allocate Next Free DB" : "Create db " + string(new_db_num)) tone=primary disabled=(create_fixed.running || create_auto.running || (!auto_index && (new_db_num < 1 || new_db_num > 999)))
+                on click
+                    if auto_index: create_auto()
+                    if !auto_index: create_fixed()
+
+    Confirm ("Delete database db " + string(del_target) + "?") open=del_open effect=("Permanently destroys database db " + string(del_target) + " and every key, graph node/edge, ontology, and HNSW vector index inside it.") object=[["Database", "db " + string(del_target)]] verb="Delete Database" tone="danger" type=("db " + string(del_target))
+        on cancel
+            set del_open = false
+            set del_target = -1
+        on confirm
+            if del_target > 0: drop_db()

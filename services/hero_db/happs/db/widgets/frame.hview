@@ -1,0 +1,252 @@
+# Shared shell frame for Hero DB (DB-X-R01, DB-X-R02, UI-R01..UI-R18):
+# persistent DatabaseSelector (0..999, with db 0 locked/protected), node
+# indicator, global CommandPalette (Mod+K), domain sidebar with live metrics,
+# breadcrumbs, and one error card with Retry when the database does not
+# answer, on the screens that have no error card of their own. The window
+# names the app, so the sidebar has no title; its status line has the version.
+
+use hero_router.remoting
+use hero_db.kvs
+use hero_db.ontologydb
+use hero_db.vectordb
+use hero_db.system
+
+component DbNav(label: string, on: bool = false, count: int = -1, badge: string = "", tone: string = "info")
+    event click()
+    El tag="button" class=(on ? "ni on" : "ni") label=label
+        on click: emit click()
+        El label tag="span"
+        if badge != ""
+            Pill badge tone=(tone == "danger" ? "danger" : tone == "warning" ? "warning" : tone == "success" ? "success" : "info")
+        elif count >= 0
+            El string(count) tag="span" class="cnt"
+
+component DbFrame(active: string, db: int = 0, crumbs: [{label: string, to: string}] = [])
+    event switch_db(to_db: int)
+    let node = ui.node == "" ? "local" : ui.node
+    query remotes = hero_router.remoting.remote_view_list()
+        when !ui.embedded
+    let peers = remotes.?value.orValue([]).map(r, {name=r.remote.name, kind="peer", latency_ms=r.?state.?rtt_ms.orValue(0), ok=r.?state.?reachable.orValue(false), hint=(r.?state.?reachable.orValue(false) ? "peer" : "unreachable")})
+
+    # Lightweight health & open-database check (UI-R05, UI-R06).
+    query health = hero_db.system.server_health()
+        refresh every 10s
+    query dbs = hero_db.kvs.database_list()
+        refresh every 15s
+    query keyspace = hero_db.system.server_info(req={db=db, section="keyspace"})
+        refresh every 15s
+    query vecs = hero_db.vectordb.vector_list(req={db=db})
+        refresh every 30s
+    query ontos = hero_db.ontologydb.ontology_list(req={db=db})
+        refresh every 30s
+
+    fn parse_keys(txt: string) -> int = txt.contains("keys=") ? int(txt.split("keys=").slice(1, 2).first().orValue("0").split(",").first().orValue("0").split("\r").first().orValue("0").split("\n").first().orValue("0")) : 0
+
+    # The Navigator's own "too many calls at once" (-33003) says nothing
+    # of the service (UX 17 Dec re-test 2, as Proc).
+    let down = health.?error.hasValue() && health.?error.?code.orValue(0) != -33003
+    let ver = health.?value.?version.orValue("")
+    let has_ks = keyspace.?value.hasValue()
+    let cur_keys = has_ks ? parse_keys(keyspace.?value.orValue("")) : -1
+    let raw_dbs = dbs.?value.?databases.orValue([])
+    let has_zero = raw_dbs.exists(d, d.number == 0)
+    let has_cur = db == 0 || raw_dbs.exists(d, d.number == db)
+    let zero_seed = [{key="0", label="0", sub="admin", state="admin", tone="info", locked=true}].filter(z, !has_zero)
+    let base_opts = zero_seed + raw_dbs.map(d, {key=string(d.number), label=string(d.number), sub=(d.number == db && cur_keys >= 0 ? string(cur_keys) + " keys" : d.name), state=(d.number == 0 ? "admin" : d.status), tone=(d.number == 0 ? "info" : d.status == "active" ? "success" : "neutral"), locked=(d.number == 0)})
+    let cur_seed = [{key=string(db), label=string(db), sub=(cur_keys >= 0 ? string(cur_keys) + " keys" : "selected"), state="open", tone="accent", locked=false}].filter(c, !has_cur)
+    let db_opts = base_opts + cur_seed
+
+    # Quick jump / create database modal from any screen.
+    state show_jump: bool = false
+    state jump_idx: int = 1
+    state create_encrypted: bool = true
+
+    fn addr(v: string, d: int) -> string = d > 0 ? (v.contains("?") ? v + "&db=" + string(d) : v + "?db=" + string(d)) : v
+
+    action nav(to: string) = local
+        do
+            browse addr(to, db)
+
+    action alloc_db() = call hero_db.kvs.database_create(req={db=jump_idx, encrypted=create_encrypted})
+        on ok
+            set show_jump = false
+            reload dbs
+            reload keyspace
+            toast ok ("Database db " + string(result) + " ready")
+            emit switch_db(to_db=result)
+        on err: toast error ("database_create: " + err.message)
+
+    # Global search & command palette (Mod+K, UI-R01, UI-R12).
+    state q: string = ""
+    state searching: bool = false
+    state found_key_list: [string] = []
+    state last_q_scan: string = ""
+    let word = q.trim().lowerAscii()
+    let typing = searching && size(word) >= 2
+
+    action search_keys() = call hero_db.kvs.redis_scan(req={db=db, cursor="0", pattern="*" + q.trim() + "*", count=20})
+        on ok
+            set found_key_list = result.keys
+            set last_q_scan = string(db) + ":" + q.trim()
+        on err
+            set found_key_list = []
+            set last_q_scan = string(db) + ":" + q.trim()
+
+    every 1s
+        if typing && last_q_scan != (string(db) + ":" + q.trim()) && !search_keys.running: search_keys()
+
+    let screen_cmds = [{id="nav:main", label="Databases Inventory", hint="DB-KEY-S01", state="screen"}, {id="nav:keys", label="Keys Browser & Inspector", hint="DB-KEY-S02", state="screen"}, {id="nav:strings", label="Strings & Counters", hint="DB-KVS-S01", state="screen"}, {id="nav:hashes", label="Hashes Editor", hint="DB-KVS-S02", state="screen"}, {id="nav:lists", label="Lists Queue/Stack", hint="DB-KVS-S03", state="screen"}, {id="nav:sets", label="Sets & Sorted Sets", hint="DB-KVS-S04", state="screen"}, {id="nav:streams", label="Streams Viewer", hint="DB-KVS-S05", state="screen"}, {id="nav:graph", label="Graph Explorer (DagGraph)", hint="DB-GRAPH-S01", state="screen"}, {id="nav:graph_nodes", label="Graph Nodes", hint="DB-GRAPH-S02", state="screen"}, {id="nav:graph_edges", label="Graph Edges", hint="DB-GRAPH-S03", state="screen"}, {id="nav:graph_traversal", label="Graph Traversal & Queries", hint="DB-GRAPH-S04", state="screen"}, {id="nav:ontologies", label="Ontology Registry", hint="DB-ONTO-S01", state="screen"}, {id="nav:ontology_types", label="Ontology Types & Reasoner", hint="DB-ONTO-S02", state="screen"}, {id="nav:ontology_editor", label="Ontology Schema Editor", hint="DB-ONTO-S03", state="screen"}, {id="nav:vectors", label="Vector Indexes (HNSW)", hint="DB-VEC-S01", state="screen"}, {id="nav:vector_data", label="Vector Data", hint="DB-VEC-S02", state="screen"}, {id="nav:vector_search", label="Similarity Search", hint="DB-VEC-S03", state="screen"}, {id="nav:cli", label="Redis CLI (REPL)", hint="DB-CLI-S01", state="screen"}, {id="nav:cli_ref", label="Command Reference", hint="DB-CLI-S02", state="screen"}, {id="nav:perf_kvs", label="KVS Benchmarks & Latency", hint="DB-PERF-S01", state="screen"}, {id="nav:perf_engines", label="Graph & Vector Benchmarks", hint="DB-PERF-S02", state="screen"}, {id="nav:sys_health", label="Server Health & Memory", hint="DB-SYS-S01", state="screen"}, {id="nav:sys_storage", label="Storage & Compaction", hint="DB-SYS-S02", state="screen"}, {id="nav:sys_config", label="Server Config & Danger Zone", hint="DB-SYS-S03", state="screen"}]
+    let nav_filtered = screen_cmds.filter(c, word == "" || c.label.lowerAscii().contains(word) || c.hint.lowerAscii().contains(word))
+    let vec_filtered = vecs.?value.?details.orValue([]).filter(v, v.name.lowerAscii().contains(word))
+    let onto_filtered = ontos.?value.?ontologies.orValue([]).filter(o, o.lowerAscii().contains(word))
+    let db_filtered = db_opts.filter(d, ("db " + d.key + " " + d.sub).lowerAscii().contains(word))
+    let nav_hits = nav_filtered.slice(0, math.least(8, size(nav_filtered)))
+    let key_hits = found_key_list.slice(0, math.least(6, size(found_key_list))).map(k, {id=k, label=k, hint="db " + string(db), state="key"})
+    let vec_hits = vec_filtered.slice(0, math.least(5, size(vec_filtered))).map(v, {id=v.name, label=v.name, hint=string(v.dimensions) + "d · " + string(v.metric), state=string(v.size) + " vecs"})
+    let onto_hits = onto_filtered.slice(0, math.least(5, size(onto_filtered))).map(o, {id=o, label=o, hint="ontology", state=""})
+    let db_hits = db_filtered.slice(0, math.least(5, size(db_filtered))).map(d, {id=d.key, label="db " + d.key, hint=d.sub, state=d.state})
+
+    let groups = typing ? [{id="scr", label="Screens", items=nav_hits, total=size(nav_hits), loading=false, error=""}, {id="key", label="Keys in db " + string(db), items=key_hits, total=size(key_hits), loading=search_keys.running, error=""}, {id="vec", label="Vector Indexes", items=vec_hits, total=size(vec_hits), loading=vecs.loading, error=""}, {id="onto", label="Ontologies", items=onto_hits, total=size(onto_hits), loading=ontos.loading, error=""}, {id="dbs", label="Databases", items=db_hits, total=size(db_hits), loading=dbs.loading, error=""}] : [{id="scr", label="Screens", items=nav_hits, total=size(nav_hits), loading=false, error=""}]
+
+    command open_palette "Open command palette" keys="Mod+K"
+        set searching = true
+
+    command open_jump "Switch or jump to database" keys="Mod+Shift+D"
+        set jump_idx = db > 0 ? db : 1
+        set show_jump = true
+
+    AppShell clock=ui.today app="apps/db/views/main" nodes=([{name="local", kind="local", latency_ms=0, ok=true, hint="this Hero"}] + peers) search="Search DB…" query<=>q
+        on search: set searching = true
+        CommandPalette open<=>searching query<=>q inline=true max=6 groups=groups placeholder="Search screens, keys, vector indexes, ontologies…"
+            on run
+                if id.startsWith("scr:nav:"): browse addr(id.substring(8), db)
+                if id.startsWith("key:"): browse addr("keys?sel_key=" + id.substring(4), db)
+                if id.startsWith("vec:"): browse addr("vector_data?name=" + id.substring(4), db)
+                if id.startsWith("onto:"): browse addr("ontology_types?name=" + id.substring(5), db)
+                if id.startsWith("dbs:"): emit switch_db(to_db=int(id.substring(4)))
+            on more
+                if group == "key": browse addr("keys?pattern=*" + q.trim() + "*", db)
+                if group == "vec": browse addr("vectors", db)
+                if group == "onto": browse addr("ontologies", db)
+                if group == "dbs": browse addr("main", db)
+            on retry
+                if group == "key": search_keys()
+        AppWindow "Hero Database"
+            Side
+                Section "Databases & Keys"
+                DbNav "Databases" on=(active == "main") count=size(db_opts)
+                    on click: nav(to="main")
+                DbNav "Keys Browser" on=(active == "keys") count=cur_keys
+                    on click: nav(to="keys")
+                Section "KVS Types"
+                DbNav "Strings & Counters" on=(active == "strings")
+                    on click: nav(to="strings")
+                DbNav "Hashes" on=(active == "hashes")
+                    on click: nav(to="hashes")
+                DbNav "Lists" on=(active == "lists")
+                    on click: nav(to="lists")
+                DbNav "Sets & Sorted Sets" on=(active == "sets")
+                    on click: nav(to="sets")
+                DbNav "Streams" on=(active == "streams")
+                    on click: nav(to="streams")
+                Section "Graph"
+                DbNav "Graph Explorer" on=(active == "graph")
+                    on click: nav(to="graph")
+                DbNav "Graph Nodes" on=(active == "graph_nodes")
+                    on click: nav(to="graph_nodes")
+                DbNav "Graph Edges" on=(active == "graph_edges")
+                    on click: nav(to="graph_edges")
+                DbNav "Traversal & Queries" on=(active == "graph_traversal")
+                    on click: nav(to="graph_traversal")
+                Section "Ontology"
+                DbNav "Ontology Registry" on=(active == "ontologies") count=size(ontos.?value.?ontologies.orValue([]))
+                    on click: nav(to="ontologies")
+                DbNav "Types & Reasoner" on=(active == "ontology_types")
+                    on click: nav(to="ontology_types")
+                DbNav "Schema Editor" on=(active == "ontology_editor")
+                    on click: nav(to="ontology_editor")
+                Section "Vector Search"
+                DbNav "Vector Indexes" on=(active == "vectors") count=size(vecs.?value.?details.orValue([]))
+                    on click: nav(to="vectors")
+                DbNav "Vector Data" on=(active == "vector_data")
+                    on click: nav(to="vector_data")
+                DbNav "Similarity Search" on=(active == "vector_search")
+                    on click: nav(to="vector_search")
+                Section "Console"
+                DbNav "Redis CLI" on=(active == "cli")
+                    on click: nav(to="cli")
+                DbNav "Command Reference" on=(active == "cli_ref")
+                    on click: nav(to="cli_ref")
+                Section "Benchmarks"
+                DbNav "KVS Benchmarks" on=(active == "perf_kvs")
+                    on click: nav(to="perf_kvs")
+                DbNav "Graph & Vector Bench" on=(active == "perf_engines")
+                    on click: nav(to="perf_engines")
+                Section "System"
+                DbNav "Server Health" on=(active == "sys_health") badge=(down ? "down" : "") tone="danger"
+                    on click: nav(to="sys_health")
+                DbNav "Storage & Compaction" on=(active == "sys_storage")
+                    on click: nav(to="sys_storage")
+                DbNav "Config & Lifecycle" on=(active == "sys_config")
+                    on click: nav(to="sys_config")
+                slot bottom
+                    Column gap=1
+                        Row gap=1 align=center
+                            StatusDot (!down && health.?value.hasValue())
+                            Text (down ? "Not running" : health.?value.hasValue() ? "healthy" + (ver != "" ? " · v" + ver : "") : "connecting…") tone=mut size=14
+            Pane padding=5
+                Column gap=4 scroll=true
+                    # Persistent database context bar (DB-X-R01, DB-KEY-R02, DB-KEY-R03).
+                    Bar
+                        Row gap=2 align=center wrap=true
+                            DatabaseSelector db_opts prefix="db" value=string(db) creatable=true create_label="Jump / New database (0..999)…"
+                                on change: emit switch_db(to_db=int(value))
+                                on create
+                                    set jump_idx = db > 0 ? db : 1
+                                    set show_jump = true
+                            if db == 0
+                                Pill "Protected admin DB" tone=info
+                            else
+                                Pill ("Isolated db " + string(db)) tone=accent
+                            if cur_keys >= 0
+                                Text (string(cur_keys) + " keys") tone=mut size=14
+                        slot end
+                            Row gap=2 align=center
+                                Button "Switch DB…" size=sm icon="database"
+                                    on click
+                                        set jump_idx = db
+                                        set show_jump = true
+                    if down && !(active in ["main", "keys"])
+                        LoadError of=health title="Could not check the database" method="hero_db.system.server_health" node=node retry=true
+                            on retry
+                                reload health
+                                reload dbs
+                                reload keyspace
+                    if size(crumbs) > 0
+                        Row gap=1 align=center wrap=true
+                            for i, c in crumbs key c.label + c.to max 8
+                                if i > 0
+                                    Text "/" tone=faint
+                                if c.to != ""
+                                    Link c.label
+                                        on click: browse addr(c.to, db)
+                                else
+                                    Text c.label tone=mut
+                    slot
+                    Modal "Switch or Create Database (0..999)" open=show_jump width=440
+                        on close: set show_jump = false
+                        Column gap=3
+                            Note "Select or allocate any database index from 0 to 999. Database 0 is the protected administrative store."
+                            Field "Database index (0..999)"
+                                NumberInput value<=>jump_idx min=0 max=999 step=1 width="160px"
+                            Switch "Server-key encryption at rest" value<=>create_encrypted
+                        slot actions
+                            Button "Cancel"
+                                on click: set show_jump = false
+                            Button ("Switch to db " + string(jump_idx))
+                                on click
+                                    set show_jump = false
+                                    emit switch_db(to_db=jump_idx)
+                            if jump_idx > 0
+                                Button ("Create & Open db " + string(jump_idx)) tone=primary disabled=alloc_db.running
+                                    on click: alloc_db()

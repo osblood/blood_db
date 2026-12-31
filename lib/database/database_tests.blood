@@ -1,0 +1,58 @@
+namespace database
+
+/// What a person sees of the answer to a line.
+priv fn see(d: Database, line: str) -> str needs { std.sys.Fs, std.tasks.Tasks } {
+    match d.run([std.bytes.of_str(w) for w in reply.split(line)], 1_800_000_000_000) { .Some(r) => reply.display(r), .None => "unknown" }
+}
+
+test "keys, a graph and vectors in one folder, there again after a close" {
+    provide { std.sys.MemFs, std.tasks.PoolTasks } {
+        {
+            let d = Database.open("/db1", space.Options { separate: false }, 3)?
+            defer Database.close_quiet(move d)
+            assert see(d, "SET a 1") == "OK"
+            assert see(d, "GRAPH.NODE.ADD person") == "(integer) 1"
+            assert see(d, "VCREATE i 1") == "OK"
+            assert see(d, "NOPE") == "unknown"
+            assert see(d, "DEBUG FAMILIES a") == "1) \"string\""
+            assert see(d, "DEBUG FAMILIES none") == "(empty array)"
+            assert see(d, "DEBUG RECLAIM a hash") == "(error) ERR key 'a' holds no hash — DEBUG FAMILIES lists what it does hold"
+            assert see(d, "DEBUG RECLAIM a heap") == "(error) ERR unknown datatype 'heap' — expected one of: string, hash, list, set, zset, stream"
+            assert see(d, "DEBUG X") == "(error) ERR unknown DEBUG subcommand 'X'"
+            assert see(d, "CHECKPOINT") == "OK"
+            assert see(d, "COMPACT").contains("OK compacted ")
+        }
+        {
+            // The format of the first time counts.
+            let d = Database.open("/db1", space.Options { separate: true }, 3)?
+            defer Database.close_quiet(move d)
+            assert !(d.data.with { mut s => s.options.separate })
+            assert see(d, "GET a") == "\"1\""
+            assert see(d, "GRAPH.NODE.COUNT") == "(integer) 1"
+            assert see(d, "VLIST") == "1) \"i\""
+            assert see(d, "FLUSHDB") == "OK"
+            assert see(d, "DBSIZE") == "(integer) 0"
+            assert see(d, "VLIST") == "1) \"i\""
+            assert see(d, "SET b 2") == "OK"
+            assert see(d, "DEBUG RECLAIM b string") == "OK"
+            assert see(d, "GET b") == "(nil)"
+            assert !d.is_broken()
+        }
+    }
+}
+
+test "many tasks on one database lose nothing" {
+    provide { std.sys.MemFs, std.tasks.PoolTasks } {
+        let d = Database.open("/db1", space.Options {}, 3)?
+        defer Database.close_quiet(move d)
+        let tasks: Vec<u64> = [i for i: u64 in 0..8]
+        let _ = std.tasks.par_map<u64, u64>(tasks.view_of(), { t: u64 =>
+            for i: u64 in 0..100 { let _ = see(d, "INCR n"); let _ = see(d, "SADD s $t:$i") }
+            t
+        })
+        assert see(d, "GET n") == "\"800\""
+        assert see(d, "SCARD s") == "(integer) 800"
+        assert d.sweep(100, 1_800_000_000_000)? == 0
+        d.flush(1_900_000_000_000)?
+    }
+}

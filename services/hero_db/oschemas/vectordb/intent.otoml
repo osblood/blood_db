@@ -1,0 +1,184 @@
+O:
+format  = "hero.intent/1"
+level   = "domain"
+module  = "hero_db"
+domain  = "vectordb"
+summary = "hero_db VECTORDB domain — HNSW dense-vector index operations"
+source_hash = "sha256:1eb6470b987cccd781fff1bcd0880de9a14bf80da0f587a1e2422c4eda185ee7"
+
+purposes = [
+  "create a vector index in my database with 768 dimensions",
+  "add these embeddings to the product vector index",
+  "search the vector index for the ten closest matches",
+  "drop the old vector index from the database",
+  "how many vectors are stored in this index",
+  "can I find the nearest neighbours of an existing vector by its id",
+  "which distance metric is my vector index using",
+  "my vector search returns nothing even though I added thousands of vectors",
+  "the vector index still gives stale results after I added new embeddings",
+  "vector lookups have gotten really slow since the index grew",
+  "I want the nearest neighbours for a query vector",
+  "I need a fresh search index built over all my stored vectors",
+  "my vector database should return the entries nearest a query",
+  "the vectordb index for support tickets has grown too large to search",
+  "rebuild the vector index, it's stale",
+  "nuke the vector index and start over",
+  "we need a separate vector index for every customer tenant",
+  "remove vector id 4821 from the product index",
+  "script needs to add a batch of embeddings to the vector index",
+  "CI job should verify vector id 99 exists before running the search",
+]
+
+[[method]]
+name    = "vector_create"
+summary = "Create a named HNSW index with fixed dimensions and distance metric"
+purposes = [
+  "create a new vector index for my embeddings",
+  "what do I need to set up a vector index with 768 dimensions",
+  "my vector searches fail because the index was never created",
+  "I want a cosine index ready for storing embeddings",
+  "make a 1536 dimension euclidean index for the docs search",
+]
+
+[[method]]
+name    = "vector_add"
+summary = "Insert one vector under an integer id; length must equal the index dimensions (mismatch is an error)"
+purposes = [
+  "add this embedding to the product index under id 42",
+  "can I insert one vector with a specific id into the index",
+  "uploader wants each embedding filed under the id it came with",
+  "I want my embedding saved in the index under a known id",
+  "insert the vector for id 900 into the image index",
+]
+
+[[method]]
+name    = "vector_add_multi"
+summary = "Added count"
+purposes = [
+  "add all these embeddings to the index in one go",
+  "how many vectors did that bulk insert actually store",
+  "only part of my batch of embeddings made it into the index",
+  "I want to load a whole batch of vectors quickly",
+  "push 5000 embeddings into the product index from my script",
+]
+
+[[method]]
+name    = "vector_get"
+summary = "Stored vector of an id; empty vector if absent"
+purposes = [
+  "fetch the vector stored under id 42",
+  "what are the numbers saved for vector id 42",
+  "the vector for id 42 comes back empty",
+  "show me the raw embedding values stored for vector id 77",
+  "debugging a bad match, I need the saved embedding for vector id 900",
+]
+
+[[method]]
+name    = "vector_del"
+summary = "Deleted count"
+purposes = [
+  "an embedding was added by mistake and needs removing by id",
+  "did my delete of vector 42 actually go through",
+  "deleted vectors keep showing up in searches",
+  "I want that one embedding gone from the index",
+  "the privacy team wants vector id 900 gone from the image index",
+]
+
+[[method]]
+name    = "vector_search"
+summary = "K nearest stored vectors to a query vector (caller supplies embeddings; none computed here)"
+purposes = [
+  "search the product index for the 10 nearest vectors",
+  "which vectors are closest to this embedding",
+  "the nearest neighbours returned look completely unrelated",
+  "our chatbot needs the three most similar vectors to the user's question",
+  "find the 5 closest vectors to my query in the image index",
+]
+
+[[method]]
+name    = "vector_search_by_id"
+summary = "K nearest neighbours of an already stored vector"
+purposes = [
+  "find vectors similar to the one stored under id 42",
+  "can I search for neighbours using an existing vector id",
+  "searching by an existing id gives me back that same id first",
+  "our duplicate detector compares each stored embedding against its neighbours",
+  "my music app suggests tracks near the vector saved as id 900",
+]
+
+[[method]]
+name    = "vector_build"
+summary = "Build search index"
+purposes = [
+  "build the search index for the product vectors",
+  "the nightly job should construct the search index after loading vectors",
+  "searches are slow because the index was never built",
+  "I want a proper search index over my stored vectors",
+  "rebuild the index for the image search after the bulk load",
+]
+
+[[method]]
+name    = "vector_info"
+summary = "JSON index params"
+purposes = [
+  "show me the parameters of the product index",
+  "what metric and dimension count is the product index using",
+  "I can't tell what settings my vector index was created with",
+  "looking for the configuration of my vector index",
+  "print the settings for the image index",
+]
+
+[[method]]
+name    = "vector_list"
+summary = "All vector indexes in a database with their parameters"
+purposes = [
+  "list every vector index in this database",
+  "how many vector indexes exist in my database",
+  "the admin panel needs the names of all vector indexes",
+  "our dashboard should show what vector indexes are available",
+  "show all indexes in database 3",
+]
+
+[[method]]
+name    = "vector_drop"
+summary = "Dropped count"
+purposes = [
+  "drop the image vector index",
+  "staging vector index is no longer needed and should go",
+  "an old vector index is still hanging around taking space",
+  "I want that unused vector index removed for good",
+  "delete the image vector index from database 3",
+]
+
+[[method]]
+name    = "vector_clear"
+summary = "Removes all vectors"
+purposes = [
+  "clear all vectors from the product index",
+  "can I empty a vector index without dropping it",
+  "reset the index to zero vectors for the new model",
+  "I want the vector index emptied but still there",
+  "wipe every vector out of the image index before reloading",
+]
+
+[[method]]
+name    = "vector_exists"
+summary = "True if a vector with this id is stored"
+purposes = [
+  "check whether vector id 42 is in the index",
+  "dedupe step needs a yes or no on whether an embedding id is present",
+  "my code can't tell if an embedding was already stored",
+  "I want to confirm a vector id is present before adding it",
+  "is vector id 900 already present in the image index",
+]
+
+[[method]]
+name    = "vector_len"
+summary = "Number of vectors in an index"
+purposes = [
+  "count how many vectors are in the product index",
+  "finance needs the number of embeddings in the product index",
+  "the index size doesn't match the number of vectors I added",
+  "I want the total number of vectors in the index",
+  "tell me the size of the image index after the bulk load",
+]

@@ -1,0 +1,112 @@
+# HNSW k-NN Similarity Search (DB-VEC-S03):
+# Runs approximate nearest-neighbor k-NN search by float query vector
+# (`vector_search` with `ef_search` default 64) or by stored item ID
+# (`vector_search_by_id`), displaying ranked distance & similarity scores.
+
+view vector_search "Similarity Search"
+
+import "widgets/frame"
+
+use hero_db.vectordb
+
+state db: int = 0 route
+state name: string = "" route
+state mode: string = "vector" route
+state vec_txt: string = "0.1, 0.2, 0.3, 0.4"
+state seed_id: int = 1
+state top_k: int = 10
+state ef_search: int = 64
+state executed: bool = false
+
+query vlist = hero_db.vectordb.vector_list(req={db=db})
+let details = vlist.?value.?details.orValue([])
+let names = details.map(d, d.name)
+let eff_name = name != "" ? name : names.first().orValue("")
+let cur_meta = details.filter(d, d.name == eff_name).first().orValue({name="", dimensions=0, metric="cosine", size=0})
+
+let cleaned = "[" + vec_txt.trim().replace("[", "").replace("]", "") + "]"
+let qvec = json.decode(cleaned, [number]).orValue([])
+let want_dims = cur_meta.dimensions
+let vec_ok = size(qvec) > 0 && (want_dims == 0 || size(qvec) == want_dims)
+
+query q_by_vec = hero_db.vectordb.vector_search(req={db=db, name=eff_name, vector=qvec, k=top_k, ef_search=ef_search})
+    when executed && mode == "vector" && eff_name != "" && vec_ok
+query q_by_id = hero_db.vectordb.vector_search_by_id(req={db=db, name=eff_name, id=seed_id, k=top_k})
+    when executed && mode == "id" && eff_name != ""
+
+let raw_hits = mode == "vector" ? q_by_vec.?value.?results.orValue([]) : q_by_id.?value.?results.orValue([])
+let hit_rows = lists.range(size(raw_hits)).map(i, {rank=i + 1, id=raw_hits.slice(i, i + 1).map(h, h.id).first().orValue(0), distance=raw_hits.slice(i, i + 1).map(h, h.distance).first().orValue(0.0), sim=(cur_meta.metric == "cosine" ? (1.0 - raw_hits.slice(i, i + 1).map(h, h.distance).first().orValue(0.0)) : (1.0 / (1.0 + raw_hits.slice(i, i + 1).map(h, h.distance).first().orValue(0.0))))})
+
+DbFrame active="vector_search" db=db crumbs=[{label="Databases", to="main"}, {label="Vector Indexes", to="vectors"}, {label="Similarity Search", to=""}]
+    on switch_db
+        set db = to_db
+        set name = ""
+        set executed = false
+    PageHead "Vector Similarity Search (k-NN)" sub=("Query nearest neighbors by float embedding or stored vector ID in db " + string(db))
+        Row gap=2 align=center
+            if size(names) > 0
+                Select names value=eff_name width="220px"
+                    on change
+                        set name = value
+                        set executed = false
+            if eff_name != ""
+                Button "Manage Collection Data"
+                    on click: browse ("vector_data?name=" + eff_name + (db > 0 ? "&db=" + string(db) : ""))
+
+    if eff_name == ""
+        EmptyState "No HNSW vector collection available in this database. Create one in Vector Indexes first." icon="search"
+    else
+        Card title=("Search Parameters · '" + eff_name + "' (" + string(want_dims) + "d · " + string(cur_meta.metric) + " · " + string(cur_meta.size) + " vectors)")
+            Column gap=3
+                Row gap=3 align=end wrap=true
+                    Field "Search Mode"
+                        Segmented ["vector", "id"] labels=["Query by Float Vector", "Query by Stored Vector ID"] value<=>mode
+                    Field "Top-K (k)"
+                        NumberInput value<=>top_k min=1 max=200 step=5 width="110px"
+                    if mode == "vector"
+                        Field "ef_search (beam width)"
+                            NumberInput value<=>ef_search min=8 max=2000 step=16 width="140px"
+                    else
+                        Field "Seed Vector ID"
+                            NumberInput value<=>seed_id min=0 step=1 width="140px"
+
+                if mode == "vector"
+                    Field ("Query Vector (" + string(size(qvec)) + " / " + string(want_dims) + " floats)") error=(!vec_ok ? "Query vector must have exactly " + string(want_dims) + " floats." : "")
+                        TextArea value<=>vec_txt rows=3 placeholder="0.1, 0.2, 0.3, …" mono=true
+
+                Row gap=2 align=center
+                    Button "Run k-NN Search" tone=primary icon="search" disabled=(mode == "vector" && !vec_ok)
+                        on click
+                            set executed = true
+                            if mode == "vector": reload q_by_vec
+                            if mode == "id": reload q_by_id
+
+        Card title=("Nearest Neighbor Results · " + string(size(hit_rows)) + " hit(s)")
+            if !executed
+                Note "Configure your query vector or seed ID above and click 'Run k-NN Search'."
+            elif q_by_vec.loading || q_by_id.loading
+                Skeleton rows=4
+            elif mode == "id" && q_by_id.?error.hasValue()
+                LoadError of=q_by_id title="Similarity search by ID failed" method="hero_db.vectordb.vector_search_by_id" retry=true
+                    on retry: reload q_by_id
+            elif size(hit_rows) == 0
+                EmptyState "No nearest neighbors returned (collection may be empty or unbuilt)." icon="search"
+            else
+                Table hit_rows as row key=string(row.rank) page_size=25 search=false
+                    Col "Rank" width="90px"
+                        Pill ("#" + string(row.rank)) tone=(row.rank == 1 ? "success" : "neutral")
+                    Col "Vector ID" width="140px"
+                        Text ("#" + string(row.id)) mono=true weight=bold
+                    Col ("Distance (" + string(cur_meta.metric) + ")") width="200px"
+                        Text string(row.distance) mono=true
+                    Col "Similarity Score"
+                        Row gap=2 align=center
+                            Progress (math.greatest(0.0, math.least(100.0, row.sim * 100.0))) max=100.0 tone="accent"
+                            Text (string(math.round(row.sim * 1000.0) / 1000.0)) mono=true size=14
+                    Col "Actions" width="180px" sort=false
+                        Button "Find Similar →" size=sm
+                            on click
+                                set mode = "id"
+                                set seed_id = row.id
+                                set executed = true
+                                reload q_by_id

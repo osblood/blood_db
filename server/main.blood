@@ -1,0 +1,191 @@
+/// The wiring of the service: which layer does which domain, where the data is, what runs beside the calls, and the
+/// commands that are its own. The standard commands are in the library `command_line`.
+namespace db
+
+pub const NAME: str = "blood_db"
+pub const VERSION: str = "0.1.0"
+priv const ABOUT: str = "Keep data as keys, graphs, vectors and ontologies"
+
+priv const OWN: str = "
+  [-n N] COMMAND ..    one command on database N (0), as with Redis: hdb SET greeting hello
+  --redis              be a Redis server for programs that need one, until stopped: only for this machine, on a socket and
+                       on 127.0.0.1:6378. There is no password.
+     --bind=ADDRESS  --port=N  --no-tcp  --max-connections=N
+"
+
+/// The exit code that asks hero_proc to start us again: the files of a database failed, and only that repairs it.
+priv const START_AGAIN: u8 = 75
+/// A database that nobody asked for so long is closed.
+priv const IDLE_MS: u64 = 300_000
+
+/// `COMMIT` is in `stamp.blood`, which `make` writes.
+priv fn about(carried: rpcbin.Carried) -> command_line.About { command_line.About { name: NAME, version: VERSION, line: ABOUT, commit: COMMIT, own: OWN, carried: carried.clone() } }
+
+/// What runs for each call.
+priv layer App(methods: Vec<rpcbin.Method>): rpcbin.Handler needs { db.engine.Engine, std.sys.Clock, std.sys.Fs } {
+    fn run(index: u64, who: rpcbin.SessionInfo, params: Vec<u8>) -> Vec<u8> fails { rpcbin.Fault, rpcbin.Malformed } {
+        provide { rpcbin.Caller.Is(who) } {
+            provide { db.kvs.KvsApi.Live, db.graphdb.GraphdbApi.Live, db.ontologydb.OntologydbApi.Live, db.vectordb.VectordbApi.Live, db.system.SystemApi.Live } { rpc_dispatch(index, who, params)? }
+        }
+    }
+    fn follow(index: u64, who: rpcbin.SessionInfo, query: rpcbin.Query) -> rpcbin.Follow fails { rpcbin.Fault, rpcbin.Malformed } { rpcbin.no_stream()? }
+}
+
+priv fn listen(all: database.Databases, server: rpcbin.Server, watch: std.sys.SignalWatcher) -> u8
+    needs { std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Stdio, std.sys.Signals, std.tasks.Tasks }
+{
+    let bus = rpcbin.Bus.new()
+    defer rpcbin.Bus.close(move bus)
+    provide { db.engine.Engine.Here(all) } { provide { App(server.methods) } { rpcbin.serve_until_told(server, bus, watch) } }
+}
+
+priv fn now_ms() -> u64 needs { std.sys.Clock } { (std.sys.Clock.wall().ns / 1_000_000).to_u64() }
+
+/// Beside the calls: what waited its time goes to the disk, and who asked for the end gets it.
+priv fn keep_on_disk(all: database.Databases, millis: u64) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Process, std.tasks.Tasks } {
+    while (try std.tasks.sleep(std.time.millis(if millis == 0 { 100 } else { millis.to_i64() }))) is .Ok(_) {
+        all.flush(now_ms()) catch { e => std.sys.Stdio.eprintln("$NAME: ${e.text}") }
+        if all.broken() is .Some(n) {
+            std.sys.Stdio.eprintln("$NAME: the files of database $n failed; the service starts again")
+            std.sys.Process.exit(START_AGAIN)
+        }
+        if all.wants_stop() {
+            // The answer to SHUTDOWN goes out first.
+            std.sys.Clock.sleep(std.time.millis(50))
+            std.sys.Process.kill(std.sys.Process.pid().to_u64(), 15) ?? ()
+            return ()
+        }
+    }
+}
+
+/// Closes what is idle, each minute, and throws away what is expired, each hour.
+priv fn tidy(all: database.Databases) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks } {
+    let minutes: u64 = 0
+    while true {
+        if minutes % 60 == 0 { let _: u64 = all.sweep(now_ms()) catch { e => { std.sys.Stdio.eprintln("$NAME: ${e.text}"); 0 } } }
+        if (try std.tasks.sleep(std.time.millis(60_000))) is .Err(_) { return () }
+        let _ = all.close_idle(now_ms() - IDLE_MS)
+        minutes += 1
+    }
+}
+
+priv fn run(all: database.Databases, server: rpcbin.Server, millis: u64) -> u8
+    needs { std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Stdio, std.sys.Process, std.sys.Signals, std.tasks.Tasks }
+    fails { std.sys.IoError }
+{
+    let watch = rpcbin.stop_signals()?
+    let code: u8 = scope {
+        let disk = fork { keep_on_disk(all, millis) }
+        let tidying = fork { tidy(all) }
+        let code = listen(all, server, watch)
+        std.tasks.Task.cancel(move disk)
+        std.tasks.Task.cancel(move tidying)
+        code
+    }
+    std.sys.Signals.close(move watch) ?? ()
+    code
+}
+
+/// `--server`: serves until it is told to stop, and leaves everything on the disk.
+priv fn serve(about: command_line.About) -> u8
+    needs { std.sys.Signals, std.sys.Env, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Process, std.sys.Stdio, std.tasks.Tasks }
+{
+    let folder = "${std.sys.Env.var("PATH_VAR") ?? "${std.sys.Env.var("HOME") ?? ""}/hero/var"}/$NAME"
+    let server = rpcbin.Server { path: rpcbin.socket_of(NAME), router: rpcbin.router(), service: NAME, version: VERSION, commit: about.commit_bytes(), methods: rpc_methods(NAME), carried: about.carried.clone() }
+    try {
+        let options = db.settings.load(NAME)?
+        std.sys.Fs.make_dir_all(folder)?
+        let all = database.Databases.new(folder, options, VERSION, std.sys.Process.pid().to_u64(), std.sys.Clock.now(), now_ms())
+        defer database.Databases.close_quiet(move all)
+        // Without the first database there is no service; a fault in the second one is its own.
+        let _ = all.create(.Some(0), now_ms())?
+        let _: u64 = all.create(.Some(1), now_ms()) catch { e => { std.sys.Stdio.eprintln("$NAME: database 1 does not open"); 0 } }
+        run(all, server, options.window.millis)?
+    } catch {
+        db.settings.Wrong { text } => { std.sys.Stdio.eprintln("$NAME: $text"); 1 },
+        std.sys.IoError { kind, .. } => { std.sys.Stdio.eprintln("$NAME: $folder: $kind"); 1 },
+        space.Broken { text } => { std.sys.Stdio.eprintln("$NAME: $text"); 1 },
+        database.NoSuchNumber { .. } => 1,
+    }
+}
+
+/// `[-n N] COMMAND ..`: one command, to the server that runs.
+priv fn call(args: Vec<str>) -> u8 needs { std.sys.Net, std.sys.Env, std.sys.Stdio } {
+    let (words, number): (Vec<str>, u32) = (args.clone(), 0)
+    if args.len() > 1 && args[0] == "-n" {
+        let Some(n) = numbers.natural_of(args[1]) else { return command_line.wrong_command(NAME) }
+        if n >= database.MOST { return command_line.wrong_command(NAME) }
+        number = n.to_u32()
+        words = [args[i].clone() for i in 2..args.len()]
+    }
+    if words.is_empty() || words[0].starts_with("-") { return command_line.wrong_command(NAME) }
+    try {
+        let peer = command_line.connect(NAME)?
+        defer { command_line.disconnect(peer) ?? () }
+        let got = provide { db.kvs.KvsApi.Remote(peer) } {
+            db.kvs.KvsApi.command_exec(db.kvs.CommandExecReq { db: number, argv: [rpcbin.Bin { bytes: std.bytes.of_str(w) } for w in words] })?
+        }
+        let r = reply.decode(got.reply.bytes.view_of()) ?? reply.error("ERR the answer cannot be read")
+        if reply.is_error(r) { std.sys.Stdio.eprintln(reply.display(r)); return 1 }
+        command_line.say(reply.display(r))
+        0
+    } catch { rpcbin.Fault { text, .. } => { std.sys.Stdio.eprintln(text); 1 } }
+}
+
+/// The options of `--redis`. None: one of them is wrong.
+priv fn redis_places(args: Vec<str>) -> Option<db.redis.Places> needs { std.sys.Env } {
+    let (address, port, tcp): (str, u64, bool) = ("127.0.0.1", 6378, true)
+    let most: u64 = 1024
+    for i in 1..args.len() {
+        let a = args[i].clone()
+        let value = if a.contains("=") { a.split("=")[1].clone() } else { "" }
+        if a == "--no-tcp" { tcp = false }
+        else if a.starts_with("--bind=") { address = value }
+        else if a.starts_with("--port=") { port = numbers.natural_of(value) ?? 0 }
+        else if a.starts_with("--max-connections=") { most = numbers.natural_of(value) ?? 0 }
+        else { return .None }
+    }
+    if port == 0 || port > 65535 || most == 0 { return .None }
+    let addr: Option<std.sys.SocketAddr> = try std.sys.SocketAddr.parse_ip(address, port.to_u16())
+    if tcp && addr is .None { return .None }
+    .Some(db.redis.Places { socket: rpcbin.socket_of("${NAME}_redis").replace("rpc_bin.sock", "resp.sock"), tcp: if tcp { addr } else { .None }, most })
+}
+
+priv fn redis(at: db.redis.Places) -> u8
+    needs { std.sys.Env, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks }
+{
+    try {
+        let watcher = rpcbin.stop_signals()?
+        defer { std.sys.Signals.close(move watcher) ?? () }
+        let router = rpcbin.router()
+        let session: std.sync.Mutex<Vec<u8>> = std.sync.Mutex.new(db.redis.open_session(router, NAME)?)
+        defer { let _ = std.sync.Mutex.into_inner(move session) }
+        for_programs(at, router, session, watcher)?
+        0
+    } catch {
+        rpcbin.Fault { text, .. } => { std.sys.Stdio.eprintln("$NAME: $text"); 1 },
+        std.sys.IoError { kind, .. } => { std.sys.Stdio.eprintln("$NAME: cannot serve Redis programs: $kind"); 1 },
+    }
+}
+
+priv fn for_programs(at: db.redis.Places, router: rpcbin.Peer, session: std.sync.Mutex<Vec<u8>>, watcher: std.sys.SignalWatcher)
+    needs { std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError }
+{
+    provide { db.redis.Backend.Service(router, NAME, session) } { db.redis.serve(at, watcher)? }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let args = std.os.args()
+        // All of services/hero_db is in this program: see gen/carried.blood.
+        let about = about(provide { Inside } { carried() })
+        if !args.is_empty() && args[0] == "--redis" {
+            let Some(at) = redis_places(args) else { return command_line.wrong_command(NAME) }
+            return provide { std.sys.Signals.Live } { redis(at) }
+        }
+        if !args.is_empty() && args[0] == "-n" { return call(args) }
+        // First the standard commands: none of them opens a database or makes a file.
+        if command_line.standard(about, args) is .Some(code) { return code }
+        if args == ["--server"] { provide { std.sys.Signals.Live } { serve(about) } } else { call(args) }
+    }
+}

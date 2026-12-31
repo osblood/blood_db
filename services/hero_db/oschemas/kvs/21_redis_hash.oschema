@@ -1,0 +1,27 @@
+# hero_db.kvs — hash and sorted-set result types
+
+# all field/value pairs of a hash
+HashAllResult = {
+  fields: {str: str}
+}
+
+# field names of a hash
+HashKeysResult = {
+  keys: [str]
+}
+
+# values of an MGET/HMGET as one JSON array
+MultiValuesResult = {
+  values: str # JSON array; null=absent
+}
+
+# sorted-set member with its score
+ZMember = {
+  member: str
+  score:  f64
+}
+
+# score lookup; absent score means not a member
+ZScore = {
+  score?: f64 # ?=not a member
+}

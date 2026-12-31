@@ -1,0 +1,101 @@
+/// The service itself: how it is, and how fast.
+namespace db.system
+
+priv struct Timed { priv nanos: u64, priv each: Vec<u64>, priv errors: u32 }
+
+priv fn nanos() -> u64 needs { std.sys.Clock } { std.sys.Clock.now() }
+
+/// Runs the lines one after the other, and says how long each took.
+priv fn timed(n: u64, lines: Vec<str>) -> Timed needs { db.engine.Engine, std.sys.Clock } {
+    let t = Timed { nanos: 0, each: [], errors: 0 }
+    let start = nanos()
+    for l in lines {
+        let one = nanos()
+        if reply.is_error(db.engine.Engine.run(n, db.engine.words_of(l))) { t.errors += 1 }
+        t.each.push(nanos() - one)
+    }
+    t.nanos = nanos() - start
+    t
+}
+
+priv fn may_run_all(lines: Vec<str>) needs { rpcbin.Caller } fails { rpcbin.Fault } { for l in lines { db.engine.may_run(db.engine.words_of(l))? } }
+
+/// One phase of `perf_batch_native`: `count` keys, `size` in one command.
+priv fn phase(n: u64, name: str, count: u64, size: u64) -> PerfPhaseResult needs { db.engine.Engine, std.sys.Clock } {
+    let start = nanos()
+    let errors: u32 = 0
+    let from: u64 = 0
+    while from < count {
+        let words: Vec<Vec<u8>> = [std.bytes.of_str(name)]
+        for i in from..(if from + size < count { from + size } else { count }) {
+            words.push(std.bytes.of_str("perf:str:$i"))
+            if name == "MSET" { words.push(std.bytes.of_str("val_$i")) }
+        }
+        if reply.is_error(db.engine.Engine.run(n, words)) { errors += 1 }
+        from += size
+    }
+    let ms = ((nanos() - start) / 1_000_000).to_f64()
+    PerfPhaseResult { ops: count, ms, ops_sec: rate(count, ms), errors }
+}
+
+priv fn rate(n: u64, ms: f64) -> f64 { if ms > 0.0 { std.f64.floor(n.to_f64() / ms * 1000.0) } else { 0.0 } }
+
+pub layer SystemApi.Live: SystemApi needs { db.engine.Engine, rpcbin.Caller, std.sys.Clock, std.sys.Fs } {
+    fn perf_batch(commands: Vec<str>) -> BatchResult fails { rpcbin.Fault } {
+        may_run_all(commands)?
+        let t = timed(0, commands)
+        BatchResult { total_ms: t.nanos / 1_000_000, count: commands.len(), errors: t.errors }
+    }
+    fn perf_batch_db(req: PerfBatchDbReq) -> BatchResult fails { rpcbin.Fault } {
+        may_run_all(req.commands)?
+        let t = timed(db.engine.index(req.db)?, req.commands)
+        BatchResult { total_ms: t.nanos / 1_000_000, count: req.commands.len(), errors: t.errors }
+    }
+    fn perf_batch_latency(req: PerfBatchDbReq) -> BatchLatencyResult fails { rpcbin.Fault } {
+        may_run_all(req.commands)?
+        let t = timed(db.engine.index(req.db)?, req.commands)
+        BatchLatencyResult { total_us: t.nanos / 1000, count: req.commands.len(), errors: t.errors, latencies_us: [n / 1000 for n in t.each] }
+    }
+    fn perf_batch_native(req: PerfBatchNativeReq) -> BatchNativeResult fails { rpcbin.Fault } {
+        let count = std.num.min(req.count.to_u64(), 100_000)
+        let size = std.num.max(10, std.num.min(req.batch_size.to_u64(), 5000))
+        let n = db.engine.index(req.db ?? 0)?
+        let mset = phase(n, "MSET", count, size)
+        let mget = phase(n, "MGET", count, size)
+        let ms = mset.ms + mget.ms
+        BatchNativeResult { results: PerfPhases { mset, mget }, total_ops: count * 2, total_ms: ms, total_ops_sec: rate(count * 2, ms) }
+    }
+    fn server_compact(req: ServerDbReq) -> str fails { rpcbin.Fault } { db.engine.text(db.engine.ask(req.db ?? 0, ["COMPACT"])?) }
+    fn server_shutdown() -> OkResult fails { rpcbin.Fault } {
+        db.engine.admin_only()?
+        let _ = db.engine.ask(0, ["SHUTDOWN"])?
+        OkResult { result: "OK" }
+    }
+    fn server_memory(req: ServerMemoryReq) -> str fails { rpcbin.Fault } { reply.json(db.engine.ask(req.db ?? 0, ["MEMORY", req.subcommand.clone()])?) }
+    fn server_health() -> ServerHealth fails { rpcbin.Fault } {
+        db.engine.Engine.count()
+        ServerHealth { status: HealthStatus.Ok, version: db.engine.Engine.version(), uptime_secs: db.engine.Engine.seconds(), open_databases: db.engine.Engine.open_count().to_u32(), used_memory_bytes: database.usage().resident }
+    }
+    fn server_ping(req: ServerPingReq) -> str fails { rpcbin.Fault } {
+        db.engine.Engine.count()
+        if req.message == "" { "PONG" } else { "\"${req.message}\"" }
+    }
+    fn server_dbsize(req: ServerDbReq) -> i64 fails { rpcbin.Fault } {
+        if !db.engine.Engine.numbers().contains((req.db ?? 0).to_u64()) { return 0 }
+        db.engine.number(db.engine.ask(req.db ?? 0, ["DBSIZE"])?)
+    }
+    fn server_flushdb(req: ServerDbReq) -> OkResult fails { rpcbin.Fault } {
+        let _ = db.engine.index(req.db ?? 0)?
+        db.engine.admin_only()?
+        let _ = db.engine.ask(req.db ?? 0, ["FLUSHDB"])?
+        OkResult { result: "OK" }
+    }
+    fn server_info(req: ServerInfoReq) -> str fails { rpcbin.Fault } {
+        db.engine.text(db.engine.ask(req.db ?? 0, if req.section == "" { ["INFO"] } else { ["INFO", req.section.clone()] })?)
+    }
+    fn server_config_get(pattern: str) -> str fails { rpcbin.Fault } { reply.json(db.engine.ask(0, ["CONFIG", "GET", pattern.clone()])?) }
+    fn server_config_set(req: ServerConfigSetReq) -> OkResult fails { rpcbin.Fault } {
+        db.engine.admin_only()?
+        fail db.engine.invalid(database.CONFIG_SET_REFUSED)
+    }
+}

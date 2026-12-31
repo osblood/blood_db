@@ -1,0 +1,21 @@
+# hero_db.vectordb — RPCs (/api/vectordb/rpc on rpc.sock)
+
+service HeroDbVectorService {
+  version:     "0.6.0"
+  description: "hero_db VECTORDB domain — HNSW dense-vector index operations"
+
+  vector_create(req: VectorCreateReq)           -> OkResult             # create a named HNSW index with fixed dimensions and distance metric
+  vector_add(req: VectorAddReq)                 -> OkResult             # insert one vector under an integer id; length must equal the index dimensions (mismatch is an error)
+  vector_add_multi(req: VectorAddMultiReq)      -> i64                  # added count
+  vector_get(req: VectorIdReq)                  -> VectorData           # stored vector of an id; empty vector if absent
+  vector_del(req: VectorIdReq)                  -> i64                  # deleted count
+  vector_search(req: VectorSearchReq)           -> VectorSearchResponse # k nearest stored vectors to a query vector (caller supplies embeddings; none computed here)
+  vector_search_by_id(req: VectorSearchByIdReq) -> VectorSearchResponse # k nearest neighbours of an already stored vector
+  vector_build(req: VectorNameReq)              -> OkResult             # build search index
+  vector_info(req: VectorNameReq)               -> str                  # JSON index params
+  vector_list(req: VectorDbReq)                 -> VectorListResult     # all vector indexes in a database with their parameters
+  vector_drop(req: VectorNameReq)               -> i64                  # dropped count
+  vector_clear(req: VectorNameReq)              -> OkResult             # removes all vectors
+  vector_exists(req: VectorIdReq)               -> bool                 # true if a vector with this id is stored
+  vector_len(req: VectorNameReq)                -> i64                  # number of vectors in an index
+}

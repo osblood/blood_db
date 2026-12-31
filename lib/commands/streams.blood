@@ -1,0 +1,198 @@
+namespace commands
+
+priv fn entry_reply(e: datatypes.Entry) -> reply.Reply {
+    let items: Vec<reply.Reply> = []
+    for f in e.fields { items.push(reply.bulk(f.field.clone())); items.push(reply.bulk(f.value.clone())) }
+    reply.Reply.Array { items: [reply.text(e.id.text()), reply.Reply.Array { items }] }
+}
+
+priv fn entries_reply(all: Vec<datatypes.Entry>) -> reply.Reply { reply.Reply.Array { items: [entry_reply(e) for e in all] } }
+
+/// A count, where less than zero is zero.
+priv fn stream_count(args: Vec<Vec<u8>>, i: u64) -> u64 fails { datatypes.Refused } { let n = int(args, i)?; if n < 0 { 0 } else { n.to_u64() } }
+
+/// COUNT of a read, where zero is no limit.
+priv fn read_count(args: Vec<Vec<u8>>, i: u64) -> Option<u64> fails { datatypes.Refused } {
+    if i >= args.len() { fail bad(SYNTAX) }
+    let n = stream_count(args, i)?
+    if n > 0 { .Some(n) } else { .None }
+}
+
+/// What XINFO STREAM answers.
+pub fn stream_info(i: datatypes.StreamInfo) -> reply.Reply {
+    reply.Reply.Map { items: [
+        reply.text("length"), reply.int(i.meta.length),
+        reply.text("radix-tree-keys"), reply.int(i.entries),
+        reply.text("radix-tree-nodes"), reply.int(0),
+        reply.text("last-generated-id"), reply.text(i.meta.last.text()),
+        reply.text("max-deleted-entry-id"), reply.text(i.meta.deleted.text()),
+        reply.text("entries-added"), reply.int(i.meta.added),
+        reply.text("recorded-first-entry-id"), reply.text(i.meta.first.text()),
+        reply.text("groups"), reply.int(i.groups),
+        reply.text("first-entry"), match i.first { .Some(e) => entry_reply(e), .None => reply.Reply.Null },
+        reply.text("last-entry"), match i.last { .Some(e) => entry_reply(e), .None => reply.Reply.Null },
+    ] }
+}
+
+priv fn streams(mut d: datatypes.Db, name: str, args: Vec<Vec<u8>>) -> Option<reply.Reply> needs { std.sys.Fs } fails { space.Broken, datatypes.Refused } {
+    if !name.starts_with("X") { return .None }
+    let n = args.len()
+    let least: u64 = match name {
+        "XADD" => 4,
+        "XRANGE" | "XREVRANGE" | "XTRIM" | "XACK" => 3,
+        "XDEL" | "XGROUP" | "XINFO" | "XPENDING" => 2,
+        "XLEN" => 1,
+        "XREAD" | "XREADGROUP" => 0,
+        _ => return .None,
+    }
+    if n < least || (name == "XADD" && n % 2 != 0) { fail wrong(name) }
+    let r = match name {
+        "XADD" => reply.text(d.xadd(args[0].view_of(), word(args, 1), pairs_of(args, 2), .Nothing)?.text()),
+        "XLEN" => reply.int(d.xlen(args[0].view_of())?),
+        "XRANGE" | "XREVRANGE" => {
+            let count: Option<u64> = if n >= 5 && upper(args, 3) == "COUNT" { .Some(stream_count(args, 4)?) } else { .None }
+            let rev = name == "XREVRANGE"
+            let from = datatypes.stream_id(word(args, if rev { 2 } else { 1 })) ?? datatypes.StreamId.first()
+            let to = datatypes.stream_id(word(args, if rev { 1 } else { 2 })) ?? datatypes.StreamId.last()
+            let found = d.xrange(args[0].view_of(), from, to, count, rev)?
+            if count is .Some(0) && d.exists(args[0].view_of())? { reply.Reply.NullArray } else { entries_reply(found) }
+        },
+        "XREAD" => xread(mut d, args)?,
+        "XREADGROUP" => xreadgroup(mut d, args)?,
+        "XTRIM" => {
+            if upper(args, 1) != "MAXLEN" { fail bad("ERR unsupported XTRIM strategy") }
+            let i: u64 = if word(args, 2) == "~" { 3 } else { 2 }
+            let most: Option<u64> = if i < n { numbers.natural_of(word(args, i)) } else { .None }
+            let Some(m) = most else { fail bad(NOT_INT) }
+            reply.int(d.xtrim(args[0].view_of(), datatypes.Trim.ToLength { n: m })?)
+        },
+        "XDEL" => {
+            let ids: Vec<datatypes.StreamId> = []
+            for i in 1..n {
+                let Some(id) = datatypes.stream_id(word(args, i)) else { fail datatypes.Refused { line: "ERR Invalid stream ID specified as stream command argument: '${word(args, i)}'" } }
+                ids.push(id)
+            }
+            reply.int(d.xdel(args[0].view_of(), ids)?)
+        },
+        "XACK" => {
+            let ids: Vec<datatypes.StreamId> = []
+            for i in 2..n { if datatypes.stream_id(word(args, i)) is .Some(id) { ids.push(id) } }
+            reply.int(d.xack(args[0].view_of(), args[1].view_of(), ids)?)
+        },
+        "XGROUP" => match upper(args, 0) {
+            "CREATE" => {
+                if n < 4 { fail wrong("XGROUP CREATE") }
+                d.xgroup_create(args[1].view_of(), args[2].view_of(), word(args, 3), n > 4 && upper(args, 4) == "MKSTREAM")?
+                reply.ok()
+            },
+            "DESTROY" => {
+                if n < 3 { fail wrong("XGROUP DESTROY") }
+                reply.flag(d.xgroup_destroy(args[1].view_of(), args[2].view_of())?)
+            },
+            _ => fail datatypes.Refused { line: "ERR unknown XGROUP subcommand '${upper(args, 0)}'" },
+        },
+        "XINFO" => xinfo(mut d, args)?,
+        _ => xpending(mut d, args)?,
+    }
+    .Some(r)
+}
+
+/// The names and the ids after STREAMS.
+priv fn halves(args: Vec<Vec<u8>>, from: u64, refusal: str) -> u64 fails { datatypes.Refused } {
+    if from >= args.len() || (args.len() - from) % 2 != 0 { fail bad(refusal) }
+    (args.len() - from) / 2
+}
+
+priv fn read_reply(all: Vec<reply.Reply>) -> reply.Reply { if all.is_empty() { reply.Reply.Null } else { reply.Reply.Array { items: all.clone() } } }
+
+priv fn xread(mut d: datatypes.Db, args: Vec<Vec<u8>>) -> reply.Reply needs { std.sys.Fs } fails { space.Broken, datatypes.Refused } {
+    let count: Option<u64> = .None
+    let i: u64 = 0
+    while i < args.len() {
+        match upper(args, i) {
+            "COUNT" => { count = read_count(args, i + 1)?; i += 2 },
+            // hero_db does not wait: what is there is the answer.
+            "BLOCK" => i += 2,
+            "STREAMS" => { i += 1; break },
+            _ => fail bad(SYNTAX),
+        }
+    }
+    let half = halves(args, i, "ERR Unbalanced XREAD list of streams: for each stream key an ID must be specified")?
+    let all: Vec<reply.Reply> = []
+    for k in i..i + half {
+        let after = if word(args, k + half) == "$" { datatypes.StreamId.last() } else { datatypes.stream_id(word(args, k + half)) ?? datatypes.StreamId.first() }
+        let found = d.xread(args[k].view_of(), after, count)?
+        if found.len() > 0 { all.push(reply.Reply.Array { items: [reply.bulk(args[k].clone()), entries_reply(found)] }) }
+    }
+    read_reply(all)
+}
+
+priv fn xreadgroup(mut d: datatypes.Db, args: Vec<Vec<u8>>) -> reply.Reply needs { std.sys.Fs } fails { space.Broken, datatypes.Refused } {
+    if args.len() < 3 || upper(args, 0) != "GROUP" { fail bad(SYNTAX) }
+    let count: Option<u64> = .None
+    let noack = false
+    let i: u64 = 3
+    while i < args.len() {
+        match upper(args, i) {
+            "COUNT" => { count = read_count(args, i + 1)?; i += 2 },
+            "BLOCK" => i += 2,
+            "NOACK" => { noack = true; i += 1 },
+            "STREAMS" => { i += 1; break },
+            _ => i += 1,
+        }
+    }
+    let half = halves(args, i, "ERR Unbalanced XREADGROUP list of streams")?
+    let all: Vec<reply.Reply> = []
+    for k in i..i + half {
+        let after: Option<datatypes.StreamId> = if word(args, k + half) == ">" { .None } else { .Some(datatypes.stream_id(word(args, k + half)) ?? datatypes.StreamId.first()) }
+        let found = d.xreadgroup(args[k].view_of(), args[1].view_of(), args[2].view_of(), after, count, noack)?
+        if found.len() > 0 { all.push(reply.Reply.Array { items: [reply.bulk(args[k].clone()), entries_reply(found)] }) }
+    }
+    read_reply(all)
+}
+
+priv fn xinfo(mut d: datatypes.Db, args: Vec<Vec<u8>>) -> reply.Reply needs { std.sys.Fs } fails { space.Broken, datatypes.Refused } {
+    match upper(args, 0) {
+        "STREAM" => stream_info(d.xinfo(args[1].view_of())?),
+        "GROUPS" => {
+            let items: Vec<reply.Reply> = []
+            for g in d.xinfo_groups(args[1].view_of())? {
+                items.push(reply.Reply.Map { items: [
+                    reply.text("name"), reply.bulk(g.name.clone()),
+                    reply.text("consumers"), reply.int(g.consumers),
+                    reply.text("pending"), reply.int(g.pending),
+                    reply.text("last-delivered-id"), reply.text(g.last.text()),
+                ] })
+            }
+            reply.Reply.Array { items }
+        },
+        "CONSUMERS" => {
+            if args.len() < 3 { fail wrong("XINFO CONSUMERS") }
+            let items: Vec<reply.Reply> = []
+            for c in d.xinfo_consumers(args[1].view_of(), args[2].view_of())? {
+                items.push(reply.Reply.Map { items: [reply.text("name"), reply.bulk(c.name.clone()), reply.text("pending"), reply.int(c.pending), reply.text("idle"), reply.int(c.idle)] })
+            }
+            reply.Reply.Array { items }
+        },
+        _ => fail bad("ERR unknown XINFO subcommand"),
+    }
+}
+
+priv fn xpending(mut d: datatypes.Db, args: Vec<Vec<u8>>) -> reply.Reply needs { std.sys.Fs } fails { space.Broken, datatypes.Refused } {
+    let (key, group) = (args[0].view_of(), args[1].view_of())
+    let (first, last) = (datatypes.StreamId.first(), datatypes.StreamId.last())
+    if args.len() == 2 {
+        if !(d.has_group(key, group)?) { fail datatypes.no_group(key, group, "") }
+        let all = d.xpending(key, group, first, last, 0xffff_ffff_ffff, .None)?
+        if all.is_empty() { return reply.Reply.Array { items: [reply.int(0), .Null, .Null, .Null] } }
+        let by: std.BTreeMap<Vec<u8>, u64> = std.BTreeMap.new()
+        for p in all { by.insert(p.consumer.clone(), (by.get_cloned(p.consumer) ?? 0) + 1) }
+        let who: Vec<reply.Reply> = [reply.Reply.Array { items: [reply.bulk(name), reply.text("$count")] } for (name, count) in move by.entries_cloned()]
+        return reply.Reply.Array { items: [reply.int(all.len()), reply.text(all[0].id.text()), reply.text(all[all.len() - 1].id.text()), reply.Reply.Array { items: who }] }
+    }
+    if args.len() < 5 { fail bad(SYNTAX) }
+    let Some(count) = numbers.natural_of(word(args, 4)) else { fail bad(NOT_INT) }
+    let consumer: Option<[u8]> = if args.len() > 5 { .Some(args[5].view_of()) } else { .None }
+    let all = d.xpending(key, group, datatypes.stream_id(word(args, 2)) ?? first, datatypes.stream_id(word(args, 3)) ?? last, count, consumer)?
+    reply.Reply.Array { items: [reply.Reply.Array { items: [reply.text(p.id.text()), reply.bulk(p.consumer.clone()), reply.int(p.idle), reply.int(p.times)] } for p in all] }
+}

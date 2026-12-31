@@ -1,0 +1,437 @@
+/// The HNSW graph: layers of vectors, each linked to near ones. A search walks from the top layer
+/// down, and looks around in the lowest.
+///
+/// An `Index` does not change after `build`: searches need no lock, and a build runs beside them.
+namespace vectors
+
+pub const LINKS: u64 = 16
+pub const LINKS_BELOW: u64 = 32
+priv const TOP_LEVEL: u64 = 7
+
+/// One vector with its number.
+pub struct Item { pub id: u32, pub vector: Vec<f32> }
+
+@derive(Copy, Eq)
+pub struct Hit { pub id: u32, pub distance: f32 }
+
+/// The vectors are in one row after another, and so are their links: `count, link, link, ..`.
+pub struct Index {
+    priv metric: Metric
+    priv dims: u64
+    priv ids: Vec<u32>
+    priv values: Vec<f32>
+    priv lengths: Vec<f32>
+    priv levels: Vec<u8>
+    /// Links in the lowest layer, LINKS_BELOW + 1 numbers for each vector.
+    priv below: Vec<u32>
+    /// Where the links of a vector in the higher layers start in `above`, LINKS + 1 for each layer.
+    priv places: Vec<u32>
+    priv above: Vec<u32>
+    priv entry: u32
+    priv top: u64
+}
+
+pub fn Index.empty(metric: Metric, dims: u64) -> Index {
+    Index { metric, dims, ids: [], values: [], lengths: [], levels: [], below: [], places: [], above: [], entry: 0, top: 0 }
+}
+
+pub fn Index.len(x: Index) -> u64 { x.ids.len() }
+pub fn Index.id(x: Index, at: u64) -> u32 { x.ids[at] }
+
+pub fn Index.vector(x: Index, at: u32) -> [f32] { let n = at.to_u64() * x.dims; x.values.view_of()[n..n + x.dims] }
+
+priv fn Index.apart(x: Index, a: u32, b: u32) -> f32 {
+    between(x.metric, x.vector(a), x.lengths[a.to_u64()], x.vector(b), x.lengths[b.to_u64()])
+}
+
+priv fn Index.links(x: Index, at: u32, level: u64) -> [u32] {
+    if level == 0 {
+        let n = at.to_u64() * (LINKS_BELOW + 1)
+        return x.below.view_of()[n + 1..n + 1 + x.below[n].to_u64()]
+    }
+    let n = x.places[at.to_u64()].to_u64() + (level - 1) * (LINKS + 1)
+    x.above.view_of()[n + 1..n + 1 + x.above[n].to_u64()]
+}
+
+priv fn Index.set_links(mut x: Index, at: u32, level: u64, links: [u32]) {
+    if level == 0 {
+        let n = at.to_u64() * (LINKS_BELOW + 1)
+        x.below[n] = links.len().to_u32()
+        for i in 0..links.len() { x.below[n + 1 + i] = links[i] }
+    } else {
+        let n = x.places[at.to_u64()].to_u64() + (level - 1) * (LINKS + 1)
+        x.above[n] = links.len().to_u32()
+        for i in 0..links.len() { x.above[n + 1 + i] = links[i] }
+    }
+}
+
+priv fn Index.append(mut x: Index, id: u32, vector: [f32], level: u64) -> u32 {
+    let at = x.ids.len().to_u32()
+    x.ids.push(id)
+    for f in vector { x.values.push(f) }
+    x.lengths.push(length(vector))
+    x.levels.push(level.to_u8())
+    for _ in 0..LINKS_BELOW + 1 { x.below.push(0) }
+    x.places.push(x.above.len().to_u32())
+    for _ in 0..level * (LINKS + 1) { x.above.push(0) }
+    at
+}
+
+// ---- searching
+
+/// A distance and a vector in one number that sorts by distance: no distance is below zero, and
+/// then the bits of a float sort as the float does.
+priv fn near(distance: f32, at: u32) -> u64 { (std.f32.to_bits(distance).to_u64() << 32) | at.to_u64() }
+/// The greatest becomes the smallest.
+priv fn turned(n: u64) -> u64 { n ^ 0xffff_ffff_ffff_ffff }
+priv fn far_of(n: u64) -> f32 { std.f32.from_bits((n >> 32).to_u32()) }
+priv fn at_of(n: u64) -> u32 { (n & 0xffff_ffff).to_u32() }
+
+/// A heap with the smallest number on top.
+priv fn heap_push(mut h: Vec<u64>, n: u64) {
+    let i = h.len()
+    h.push(n)
+    while i > 0 {
+        let up = (i - 1) / 2
+        if h[up] <= n { break }
+        h[i] = h[up]
+        i = up
+    }
+    h[i] = n
+}
+
+/// Puts `n` in the place of the top.
+priv fn heap_replace(mut h: Vec<u64>, n: u64) {
+    let size = h.len()
+    let i: u64 = 0
+    loop {
+        let child = 2 * i + 1
+        if child >= size { break }
+        if child + 1 < size && h[child + 1] < h[child] { child += 1 }
+        if h[child] >= n { break }
+        h[i] = h[child]
+        i = child
+    }
+    h[i] = n
+}
+
+priv fn heap_pop(mut h: Vec<u64>) -> u64 {
+    let top = h[0]
+    let last = h[h.len() - 1]
+    h.truncate(h.len() - 1)
+    if h.len() > 0 { heap_replace(mut h, last) }
+    top
+}
+
+priv fn seen(mut marks: Vec<u64>, at: u32) -> bool {
+    let (word, bit) = (at.to_u64() >> 6, 1u64 << (at.to_u64() & 63))
+    if marks[word] & bit != 0 { return true }
+    marks[word] = marks[word] | bit
+    false
+}
+
+priv fn marks_for(x: Index) -> Vec<u64> { std.Vec.filled<u64>(x.len() / 64 + 1, 0) }
+
+/// The `most` nearest that a walk from `from` finds in one layer, the nearest first.
+priv fn Index.walk(x: Index, q: [f32], qn: f32, from: [u32], level: u64, most: u64, mut marks: Vec<u64>) -> Vec<u64> {
+    let open: Vec<u64> = []
+    // The farthest is on top here: the numbers are turned around.
+    let best: Vec<u64> = []
+    for at in from {
+        if seen(mut marks, at) { continue }
+        let n = near(between(x.metric, q, qn, x.vector(at), x.lengths[at.to_u64()]), at)
+        heap_push(mut open, n)
+        heap_push(mut best, turned(n))
+        if best.len() > most { let _ = heap_pop(mut best) }
+    }
+    while open.len() > 0 {
+        let n = heap_pop(mut open)
+        if best.len() >= most && n > turned(best[0]) { break }
+        for to in x.links(at_of(n), level) {
+            if seen(mut marks, to) { continue }
+            let m = near(between(x.metric, q, qn, x.vector(to), x.lengths[to.to_u64()]), to)
+            if best.len() < most {
+                heap_push(mut best, turned(m))
+                heap_push(mut open, m)
+            } else if m < turned(best[0]) {
+                heap_replace(mut best, turned(m))
+                heap_push(mut open, m)
+            }
+        }
+    }
+    let all: Vec<u64> = [turned(n) for n in best]
+    all.sort()
+    all
+}
+
+/// The nearest in the layers above `level`, one step at a time: the start for `level`.
+priv fn Index.descend(x: Index, q: [f32], qn: f32, level: u64) -> u32 {
+    let at = x.entry
+    let best = between(x.metric, q, qn, x.vector(at), x.lengths[at.to_u64()])
+    let l = x.top
+    while l > level {
+        let moved = true
+        while moved {
+            moved = false
+            for to in x.links(at, l) {
+                let d = between(x.metric, q, qn, x.vector(to), x.lengths[to.to_u64()])
+                if d < best { best = d; at = to; moved = true }
+            }
+        }
+        l -= 1
+    }
+    at
+}
+
+/// The `most` nearest to `q`, the nearest first. `breadth` is how many the walk keeps in view:
+/// more finds better ones and takes longer.
+pub fn Index.search(x: Index, q: [f32], most: u64, breadth: u64) -> Vec<Hit> {
+    if x.len() == 0 || most == 0 { return [] }
+    let want = if most > x.len() { x.len() } else { most }
+    let qn = length(q)
+    // Who wants nearly all of them gets them by looking at all.
+    if want * 2 >= x.len() { return x.look_at_all(q, want) }
+    let marks = marks_for(x)
+    let found = x.walk(q, qn, [x.descend(q, qn, 0)], 0, if breadth > want { breadth } else { want }, mut marks)
+    if found.len() < want { return x.look_at_all(q, want) }
+    [Hit { id: x.ids[at_of(found[i]).to_u64()], distance: far_of(found[i]) } for i in 0..want]
+}
+
+/// The same without the graph: exact, and slow with many vectors.
+pub fn Index.look_at_all(x: Index, q: [f32], most: u64) -> Vec<Hit> {
+    let qn = length(q)
+    let best: Vec<u64> = []
+    for i in 0..x.len() {
+        let at = i.to_u32()
+        let n = turned(near(between(x.metric, q, qn, x.vector(at), x.lengths[i]), at))
+        if best.len() < most { heap_push(mut best, n) } else if most > 0 && n > best[0] { heap_replace(mut best, n) }
+    }
+    let all: Vec<u64> = [turned(n) for n in best]
+    all.sort()
+    [Hit { id: x.ids[at_of(n).to_u64()], distance: far_of(n) } for n in all]
+}
+
+// ---- building
+
+priv struct Chosen { priv lists: Vec<Vec<u64>> }
+priv struct Wish { priv to: u32, priv level: u64, priv links: Vec<u64> }
+
+/// Of `near_ones`, the nearest first, those that are nearer to the vector than to one already
+/// taken: links in all directions, not all into one crowd.
+priv fn Index.choose(x: Index, near_ones: [u64], most: u64) -> Vec<u64> {
+    let taken: Vec<u64> = []
+    for n in near_ones {
+        if taken.len() == most { break }
+        let good = true
+        for t in taken { if x.apart(at_of(n), at_of(t)) < far_of(n) { good = false; break } }
+        if good { taken.push(n) }
+    }
+    taken
+}
+
+priv fn most_links(level: u64) -> u64 { if level == 0 { LINKS_BELOW } else { LINKS } }
+
+/// Links for a vector that is in the rows and not yet in the graph.
+priv fn Index.find_links(x: Index, at: u32, breadth: u64) -> Chosen {
+    let q = x.vector(at)
+    let qn = x.lengths[at.to_u64()]
+    let own = x.levels[at.to_u64()].to_u64()
+    let start = if own < x.top { own } else { x.top }
+    let from: Vec<u32> = [x.descend(q, qn, start)]
+    let lists: Vec<Vec<u64>> = [[] for _ in 0..own + 1]
+    let l = start + 1
+    while l > 0 {
+        l -= 1
+        let marks = marks_for(x)
+        let _ = seen(mut marks, at)
+        let found = x.walk(q, qn, from.view_of(), l, breadth, mut marks)
+        lists[l] = x.choose(found.view_of(), most_links(l))
+        from = [at_of(n) for n in found]
+    }
+    Chosen { lists }
+}
+
+/// Puts the vectors from `first` on in the graph. A group at a time: each group looks at the
+/// graph as it was, on all processors, and then the links are written by one.
+priv fn Index.grow(mut x: Index, first: u64, breadth: u64) needs { std.tasks.Tasks } {
+    let at = first
+    let n = x.len()
+    if at == 0 && n > 0 {
+        x.entry = 0
+        x.top = x.levels[0].to_u64()
+        at = 1
+    }
+    while at < n {
+        let room = at / 16 + 1
+        let size = if room > 1024 { 1024 } else { room }
+        let end = if at + size > n { n } else { at + size }
+        let group: Vec<u32> = [i.to_u32() for i in at..end]
+        let y: Index = x
+        let chosen = std.tasks.par_map<u32, Chosen>(group.view_of(), { v: u32 => y.find_links(v, breadth) })
+        let back: Vec<(u64, u64)> = []
+        for i in 0..group.len() {
+            for l in 0..chosen[i].lists.len() {
+                let list = chosen[i].lists[l]
+                x.set_links(group[i], l, [at_of(m) for m in list])
+                for m in list {
+                    // The same distance, seen from the other side.
+                    back.push(((at_of(m).to_u64() << 8) | l, near(far_of(m), group[i])))
+                }
+            }
+        }
+        x.link_back(move back)
+        for v in group {
+            if x.levels[v.to_u64()].to_u64() > x.top { x.top = x.levels[v.to_u64()].to_u64(); x.entry = v }
+        }
+        at = end
+    }
+}
+
+priv fn Index.link_back(mut x: Index, move back: Vec<(u64, u64)>) needs { std.tasks.Tasks } {
+    back.sort()
+    let wishes: Vec<Wish> = []
+    for (place, n) in back {
+        let (to, level) = ((place >> 8).to_u32(), place & 0xff)
+        let last = wishes.len()
+        if last > 0 && wishes[last - 1].to == to && wishes[last - 1].level == level { wishes[last - 1].links.push(n) }
+        else { wishes.push(Wish { to, level, links: [n] }) }
+    }
+    let y: Index = x
+    let lists = std.tasks.par_map<Wish, Vec<u32>>(wishes.view_of(), { w: Wish => y.joined(w) })
+    for i in 0..wishes.len() { x.set_links(wishes[i].to, wishes[i].level, lists[i].view_of()) }
+}
+
+/// The links a vector has and the new ones; the best of them when there are too many.
+priv fn Index.joined(x: Index, w: Wish) -> Vec<u32> {
+    let old = x.links(w.to, w.level)
+    if old.len() + w.links.len() <= most_links(w.level) {
+        let all = old.to_vec()
+        for n in w.links { all.push(at_of(n)) }
+        return all
+    }
+    let all: Vec<u64> = [near(x.apart(w.to, o), o) for o in old]
+    for n in w.links { all.push(n) }
+    all.sort()
+    [at_of(n) for n in x.choose(all.view_of(), most_links(w.level))]
+}
+
+/// The same index without `gone` and with `added`; an id in both is a vector that changed.
+/// `gone` names only ids of the index. The levels of new vectors follow from their ids, so the
+/// same vectors in the same order give the same graph.
+pub fn Index.build(old: Index, gone: Set<u32>, added: Vec<Item>, breadth: u64) -> Index needs { std.tasks.Tasks } {
+    // Most of it new: then a new graph is better, and not slower.
+    let x = if gone.len() * 4 > old.len() { old.only_rows(gone) } else if gone.len() > 0 { old.without(gone) } else { old.clone() }
+    let first = if gone.len() * 4 > old.len() { 0 } else { x.len() }
+    for i in added { let _ = x.append(i.id, i.vector.view_of(), level_of(i.id)) }
+    x.grow(first, breadth)
+    x
+}
+
+/// One in 16 is in the next layer, by chance made from the id.
+@overflow(wrap)
+priv fn level_of(id: u32) -> u64 {
+    let h = (id.to_u64() + 0x9e37_79b9_7f4a_7c15) * 0xbf58_476d_1ce4_e5b9
+    h = (h ^ (h >> 27)) * 0x94d0_49bb_1331_11eb
+    h = h ^ (h >> 31)
+    let level: u64 = 0
+    while level < TOP_LEVEL && h & 15 == 0 { level += 1; h = h >> 4 }
+    level
+}
+
+/// The rows that stay, with no links yet.
+priv fn Index.only_rows(x: Index, gone: Set<u32>) -> Index {
+    let y = Index.empty(x.metric, x.dims)
+    for i in 0..x.len() {
+        if !gone.contains(x.ids[i]) { let _ = y.append(x.ids[i], x.vector(i.to_u32()), x.levels[i].to_u64()) }
+    }
+    y
+}
+
+/// Takes vectors out. Who was linked to one of them gets the links of that one to choose from.
+priv fn Index.without(x: Index, gone: Set<u32>) -> Index needs { std.tasks.Tasks } {
+    let y = x.only_rows(gone)
+    let away: Vec<bool> = [gone.contains(id) for id in x.ids]
+    let place: Vec<u32> = []
+    let stay: Vec<u32> = []
+    for i in 0..x.len() { place.push(stay.len().to_u32()); if !away[i] { stay.push(i.to_u32()) } }
+    let lists = std.tasks.par_map<u32, Vec<Vec<u32>>>(stay.view_of(), { at: u32 =>
+        [x.patched(at, l, away) for l in 0..x.levels[at.to_u64()].to_u64() + 1]
+    })
+    for i in 0..stay.len() {
+        for l in 0..lists[i].len() { y.set_links(i.to_u32(), l, [place[o.to_u64()] for o in lists[i][l]]) }
+    }
+    y.enter()
+    y
+}
+
+/// The search starts at one of the highest.
+priv fn Index.enter(mut x: Index) {
+    x.entry = 0
+    x.top = 0
+    for i in 0..x.len() { if i == 0 || x.levels[i].to_u64() > x.top { x.top = x.levels[i].to_u64(); x.entry = i.to_u32() } }
+}
+
+priv fn Index.patched(x: Index, at: u32, level: u64, away: Vec<bool>) -> Vec<u32> {
+    let old = x.links(at, level)
+    let hurt = false
+    for o in old { if away[o.to_u64()] { hurt = true } }
+    if !hurt { return old.to_vec() }
+    let all: Vec<u64> = []
+    for o in old {
+        if !away[o.to_u64()] { all.push(near(x.apart(at, o), o)); continue }
+        for p in x.links(o, level) { if p != at && !away[p.to_u64()] { all.push(near(x.apart(at, p), p)) } }
+    }
+    all.sort()
+    all.dedup()
+    [at_of(n) for n in x.choose(all.view_of(), most_links(level))]
+}
+
+// ---- as rows
+
+/// The links of one vector as bytes, with ids for the vectors: `level, count, id, id, .., count, ..`.
+pub fn Index.links_row(x: Index, at: u64) -> Vec<u8> {
+    let row: Vec<u8> = [x.levels[at]]
+    for l in 0..x.levels[at].to_u64() + 1 {
+        let links = x.links(at.to_u32(), l)
+        row.push(links.len().to_u8())
+        for o in links { push_u32(mut row, x.ids[o.to_u64()]) }
+    }
+    row
+}
+
+priv fn push_u32(mut to: Vec<u8>, n: u32) {
+    to.push((n & 0xff).to_u8())
+    to.push(((n >> 8) & 0xff).to_u8())
+    to.push(((n >> 16) & 0xff).to_u8())
+    to.push((n >> 24).to_u8())
+}
+
+pub fn u32_at(b: [u8], i: u64) -> u32 { b[i].to_u32() | (b[i + 1].to_u32() << 8) | (b[i + 2].to_u32() << 16) | (b[i + 3].to_u32() << 24) }
+
+/// The index again from its vectors and rows of links. A link to a vector that is not there is
+/// left out.
+priv fn index_of_rows(metric: Metric, dims: u64, items: Vec<Item>, rows: Vec<Vec<u8>>) -> Index {
+    let x = Index.empty(metric, dims)
+    let place: Map<u32, u32> = []
+    for i in 0..items.len() {
+        let level = if rows[i].len() > 0 { rows[i][0].to_u64() } else { 0 }
+        place.insert(items[i].id, x.append(items[i].id, items[i].vector.view_of(), level))
+    }
+    for i in 0..items.len() {
+        let row = rows[i]
+        let p: u64 = 1
+        for l in 0..x.levels[i].to_u64() + 1 {
+            if p >= row.len() { break }
+            let count = row[p].to_u64()
+            p += 1
+            if p + count * 4 > row.len() { break }
+            let links: Vec<u32> = []
+            for k in 0..count { let o: Option<u32> = try place.get(u32_at(row.view_of(), p + k * 4))
+                if o is .Some(o) { if links.len() < most_links(l) { links.push(o) } }  }
+            p += count * 4
+            x.set_links(i.to_u32(), l, links.view_of())
+        }
+    }
+    x.enter()
+    x
+}

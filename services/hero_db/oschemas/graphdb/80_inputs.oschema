@@ -1,0 +1,153 @@
+# hero_db.graphdb — method inputs (db required on all calls)
+
+# ── nodes ─────────────────────────────────────────────────────────────────────
+# input of graph_node_add
+GraphNodeAddReq = {
+  node_type:  str
+  properties: [NodeProperty]
+  db:         DbIndex
+}
+
+# input of graph_node_add_batch
+GraphNodeAddBatchReq = {
+  nodes: [NodeSpec] # []=no-op
+  db:    DbIndex
+}
+
+# addresses one node
+GraphNodeReq = {
+  node_id: u64
+  db:      DbIndex
+}
+
+# input of graph_node_set
+GraphNodeSetReq = {
+  node_id: u64
+  key:     str
+  value:   str
+  db:      DbIndex
+}
+
+# input of graph_edge_set
+GraphEdgeSetReq = {
+  edge_id: u64
+  key:     str # leading "_" reserved
+  value:   str
+  db:      DbIndex
+}
+
+# input of graph_node_find
+GraphNodeFindReq = {
+  node_type:   str  # node type to search
+  prop_key:    str  # ""=no filter
+  prop_op:     str  # =, !=, <, >, between; ""=none
+  prop_value:  str  # ""=none
+  prop_value2: str  # range upper bound; ""=none
+  limit?:      u32  # ?/0=∞
+  db:          DbIndex
+}
+
+# input of graph_node_count
+GraphTypeCountReq = {
+  node_type?: str # ?/""=all
+  db:         DbIndex
+}
+
+# input of graph_edge_count
+GraphEdgeCountReq = {
+  edge_type?: str # ?/""=all
+  db:         DbIndex
+}
+
+# input of graph_node_purge_by_prop
+GraphNodePurgeReq = {
+  node_type:  str
+  prop_key:   str
+  prop_value: str
+  db:         DbIndex
+}
+
+# ── edges ─────────────────────────────────────────────────────────────────────
+# input of graph_edge_add
+GraphEdgeAddReq = {
+  edge_type:  str
+  from:       u64
+  to:         u64
+  properties: [NodeProperty]
+  db:         DbIndex
+}
+
+# input of graph_edge_add_batch
+GraphEdgeAddBatchReq = {
+  edges: [EdgeSpec] # []=no-op
+  db:    DbIndex
+}
+
+# addresses one edge
+GraphEdgeReq = {
+  edge_id: u64
+  db:      DbIndex
+}
+
+# input of graph_edge_find
+GraphEdgeFindReq = {
+  edge_type:   str
+  from?:       u64  # ?/0=any
+  to?:         u64  # ?/0=any
+  prop_key:    str  # ""=no filter
+  prop_op:     str  # =, !=, <, >, between; ""=none
+  prop_value:  str  # ""=none
+  prop_value2: str  # range upper bound; ""=none
+  limit?:      u32  # ?/0=∞
+  db:          DbIndex
+}
+
+# input of graph_edge_purge_by_prop
+GraphEdgePurgeReq = {
+  edge_type:  str
+  prop_key:   str
+  prop_value: str
+  db:         DbIndex
+}
+
+# ── traversal ─────────────────────────────────────────────────────────────────
+# input of graph_neighbors
+GraphNeighborsReq = {
+  node_id:    u64
+  direction:  Direction
+  edge_type?: str       # ?/""=any
+  limit?:     u32       # ?/0=∞
+  db:         DbIndex
+}
+
+# input of graph_traverse
+GraphTraverseReq = {
+  node_id:    u64
+  direction:  Direction
+  edge_type?: str       # ?/""=any
+  depth?:     u32       # ?/0=default
+  limit?:     u32       # ?/0=∞
+  db:         DbIndex
+}
+
+# input of graph_path
+GraphPathReq = {
+  from:       u64
+  to:         u64
+  edge_type?: str # ?/""=any
+  max_depth?: u32 # ?/0=default
+  db:         DbIndex
+}
+
+# ── bulk export & management ──────────────────────────────────────────────────
+# input of graph_node_scan and graph_edge_scan
+GraphScanReq = {
+  cursor: u64  # inclusive; 0=start
+  count?: u32  # ?/0=1000, max 10000
+  db:     DbIndex
+}
+
+# addresses one database
+GraphDbReq = {
+  db: DbIndex
+}

@@ -1,0 +1,22 @@
+O:
+format      = "hero.service/1"
+name        = "hero_db"
+title       = "Hero DB"
+line        = "Keep data as keys, graphs, vectors and ontologies"
+description = "Database server with Redis commands, graph, vector and ontology models, reached over RPC."
+status      = "ok"
+tags        = ["core"]
+
+[[programs]]
+name = "hero_db"
+kind = "daemon"
+dir  = "crates/hero_db_server"
+
+[[uis]]
+name  = "ui"
+kind  = "dioxus"
+dir   = "crates/hero_db_ui"
+title = "Hero DB"
+
+[run]
+args        = ["--server"]

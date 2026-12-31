@@ -1,0 +1,199 @@
+# Graph Edges Inspector & Batch Manager (DB-GRAPH-S03):
+# Directed edge scan, endpoint/predicate search (graph_edge_find), single and
+# batch edge creation with required-field validation, property editing, and delete.
+
+view graph_edges "Graph Edges"
+
+import "widgets/frame"
+
+use hero_db.graphdb
+
+state db: int = 0 route
+state cursor: int = 0
+state page_cnt: int = 150
+state find_q: string = ""
+
+# Filter
+state f_type: string = ""
+state f_from: int = 0
+state f_to: int = 0
+state f_active: bool = false
+
+# Add single / batch edge
+state show_add: bool = false
+state batch_mode: bool = false
+state edge_type_in: string = "knows"
+state from_in: int = 1
+state to_in: int = 2
+state edge_props_txt: string = ""
+state batch_edges_txt: string = "1->2:knows\n2->3:depends_on"
+
+# Inspect / edit / delete
+state sel_id: int = -1
+state edit_k: string = ""
+state edit_v: string = ""
+state del_id: int = -1
+
+query ecount = hero_db.graphdb.graph_edge_count(req={db=db})
+    refresh every 20s
+query escan = hero_db.graphdb.graph_edge_scan(req={db=db, cursor=cursor, count=page_cnt})
+query efind = hero_db.graphdb.graph_edge_find(req={db=db, edge_type=f_type.trim(), from=f_from, to=f_to, prop_key="", prop_op="", prop_value="", prop_value2="", limit=200})
+    when f_active
+    debounce 300ms
+query edetail = hero_db.graphdb.graph_edge_get(req={db=db, edge_id=sel_id})
+    when sel_id >= 0
+
+let objs = escan.?value.?objects.orValue([])
+let next_cur = escan.?value.?next_cursor.orValue(0)
+let matched_ids = efind.?value.?edge_ids.orValue([])
+let rows = objs.filter(o, !f_active || o.id in matched_ids).map(o, {id=o.id, etype=(o.properties[?"_type"].orValue("") != "" ? o.properties[?"_type"].orValue("edge") : "edge"), from_id=(o.properties[?"_from"].orValue("") != "" ? o.properties[?"_from"].orValue("?") : "?"), to_id=(o.properties[?"_to"].orValue("") != "" ? o.properties[?"_to"].orValue("?") : "?"), summary=o.properties.filter(k, !k.startsWith("_")).map(k, k + "=" + o.properties[?k].orValue("")).join(" · ")})
+
+let single_props = edge_props_txt.split("\n").map(l, l.trim()).filter(l, l.contains("=")).map(l, {key=l.substring(0, l.indexOf("=")).trim(), value=l.substring(l.indexOf("=") + 1).trim()}).filter(p, p.key != "")
+let batch_specs = batch_edges_txt.split("\n").map(l, l.trim()).filter(l, l.contains("->") && l.contains(":")).map(l, {from=int(l.substring(0, l.indexOf("->")).trim()), to=int(l.substring(l.indexOf("->") + 2, l.indexOf(":")).trim()), edge_type=l.substring(l.indexOf(":") + 1).trim(), properties=[{key="source", value="batch"}].filter(x, false)})
+
+action refresh_edges() = local
+    do
+        reload ecount
+        reload escan
+        if f_active: reload efind
+        if sel_id >= 0: reload edetail
+
+action create_one() = call hero_db.graphdb.graph_edge_add(req={db=db, edge_type=edge_type_in.trim(), from=from_in, to=to_in, properties=single_props})
+    on ok
+        set show_add = false
+        set sel_id = result.edge_id
+        refresh_edges()
+        toast ok ("Created edge #" + string(result.edge_id))
+    on err: toast error ("graph_edge_add: " + err.message)
+
+action create_many() = call hero_db.graphdb.graph_edge_add_batch(req={db=db, edges=batch_specs})
+    on ok
+        set show_add = false
+        refresh_edges()
+        toast ok ("Batch created " + string(size(result)) + " edge(s)")
+    on err: toast error ("graph_edge_add_batch: " + err.message)
+
+action set_prop() = call hero_db.graphdb.graph_edge_set(req={db=db, edge_id=sel_id, key=edit_k.trim(), value=edit_v})
+    on ok
+        set edit_k = ""
+        set edit_v = ""
+        refresh_edges()
+        toast ok ("Saved property on edge #" + string(sel_id))
+    on err: toast error ("graph_edge_set: " + err.message)
+
+action remove_edge() = call hero_db.graphdb.graph_edge_del(req={db=db, edge_id=del_id})
+    on ok
+        if sel_id == del_id: set sel_id = -1
+        toast ok ("Deleted edge #" + string(del_id))
+        set del_id = -1
+        refresh_edges()
+    on err: toast error ("graph_edge_del: " + err.message)
+
+let dprops = edetail.?value.?properties.orValue({})
+let dprop_rows = dprops.map(k, [k, dprops[?k].orValue("")])
+
+DbFrame active="graph_edges" db=db crumbs=[{label="Databases", to="main"}, {label="Graph", to="graph"}, {label="Graph Edges", to=""}]
+    on switch_db
+        set db = to_db
+        set cursor = 0
+        set sel_id = -1
+        set f_active = false
+    PageHead "Graph Edges" sub=("Total directed edges in db " + string(db) + ": " + string(ecount.?value.orValue(0)) + " · Endpoint & predicate filter, batch creation, and metadata")
+        Row gap=2 align=center wrap=true
+            Button "Open Graph Canvas"
+                on click: browse (db > 0 ? "graph?db=" + string(db) : "graph")
+            Button "Add Edge(s)" tone=primary icon="plus"
+                on click: set show_add = true
+
+    Card title="Endpoint & Predicate Filter (graph_edge_find)"
+        Row gap=2 align=end wrap=true
+            Field "Edge Predicate"
+                TextInput value<=>f_type placeholder="e.g. knows (blank = any)" mono=true
+            Field "Source Node (0 = any)"
+                NumberInput value<=>f_from min=0 step=1 width="140px"
+            Field "Target Node (0 = any)"
+                NumberInput value<=>f_to min=0 step=1 width="140px"
+            Button "Filter Edges" icon="search"
+                on click
+                    set f_active = true
+                    reload efind
+            if f_active
+                Button "Clear Filter"
+                    on click: set f_active = false
+                Pill (string(size(matched_ids)) + " edge ID(s) matched") tone="accent"
+
+    Card title=("Directed Edges · cursor " + string(cursor) + " · " + string(size(rows)) + " shown")
+        Column gap=3
+            Row gap=2 align=center
+                if cursor > 0
+                    Button "Reset Cursor (0)" size=sm
+                        on click: set cursor = 0
+                if next_cur > 0
+                    Button ("Next Page (cursor " + string(next_cur) + ") →") size=sm
+                        on click: set cursor = next_cur
+            if escan.loading && size(rows) == 0
+                Skeleton rows=5
+            else
+                Table rows as row key=string(row.id) search=true find<=>find_q placeholder="Filter edges by ID, predicate, or endpoint…" page_size=25
+                    Col "ID" width="90px"
+                        Pill ("#" + string(row.id)) tone="neutral"
+                    Col "Source → Target" width="200px"
+                        Text ("#" + row.from_id + " → #" + row.to_id) mono=true weight=bold
+                    Col "Predicate" width="180px"
+                        Pill row.etype tone="info"
+                    Col "Properties"
+                        Text row.summary mono=true tone=mut
+                    Col "Actions" width="200px" sort=false
+                        Row gap=1 justify=end
+                            Button "Inspect" size=sm
+                                on click: set sel_id = row.id
+                            Button "Delete" size=sm tone=danger icon="trash"
+                                on click: set del_id = row.id
+
+    Drawer ("Inspect Edge #" + string(sel_id)) open=(sel_id >= 0) width=460
+        on close: set sel_id = -1
+        Column gap=3
+            KeyValue dprop_rows
+            Divider
+            Field "Property key (no leading '_')"
+                TextInput value<=>edit_k placeholder="e.g. weight" mono=true
+            Field "Property value"
+                TextInput value<=>edit_v placeholder="e.g. 0.95"
+            Button "Save Property" tone=primary disabled=(edit_k.trim() == "" || edit_k.trim().startsWith("_") || set_prop.running)
+                on click: set_prop()
+        slot actions
+            FormActions
+                Button "Close"
+                    on click: set sel_id = -1
+                slot danger
+                    Button "Delete Edge" tone=danger icon="trash"
+                        on click: set del_id = sel_id
+
+    Modal ("Create Directed Edge(s) in db " + string(db)) open=show_add width=480
+        on close: set show_add = false
+        Column gap=3
+            Switch "Batch create multiple edges (from->to:predicate)" value<=>batch_mode
+            if !batch_mode
+                Field "Predicate / Edge Type" error=(edge_type_in.trim() == "" ? "Edge predicate is required." : "")
+                    TextInput value<=>edge_type_in placeholder="knows" mono=true
+                Row gap=2
+                    Field "Source Node ID (from)"
+                        NumberInput value<=>from_in min=0 step=1 width="150px"
+                    Field "Target Node ID (to)"
+                        NumberInput value<=>to_in min=0 step=1 width="150px"
+                Field "Optional properties (key=value per line)"
+                    TextArea value<=>edge_props_txt rows=3 placeholder="weight=1.0" mono=true
+            else
+                Field "One edge per line (from->to:predicate)"
+                    TextArea value<=>batch_edges_txt rows=5 placeholder="1->2:knows\n2->3:depends_on" mono=true
+        slot actions
+            Button "Cancel"
+                on click: set show_add = false
+            Button (batch_mode ? "Batch Create Edges" : "Create Edge") tone=primary disabled=((!batch_mode && edge_type_in.trim() == "") || (batch_mode && size(batch_specs) == 0) || create_one.running || create_many.running)
+                on click
+                    if !batch_mode: create_one()
+                    if batch_mode: create_many()
+
+    Confirm ("Delete edge #" + string(del_id) + "?") open=(del_id >= 0) effect="Removes this directed edge without deleting its endpoint nodes." object=[["Database", "db " + string(db)], ["Edge ID", "#" + string(del_id)]] verb="Delete Edge" tone="danger"
+        on cancel: set del_id = -1
+        on confirm: remove_edge()

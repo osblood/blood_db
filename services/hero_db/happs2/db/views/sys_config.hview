@@ -1,0 +1,133 @@
+# Server Configuration & Danger Zone (DB-SYS-S03):
+# Inspects & updates runtime parameters (`server_config_get`, `server_config_set`),
+# and isolates destructive lifecycle controls in Danger Zone:
+# - Flush Database (`server_flushdb`): HARD-BLOCKED on db 0; typed confirmation on db > 0.
+# - Shutdown Server (`server_shutdown`): Typed confirmation requiring "SHUTDOWN".
+
+view sys_config "Config & Lifecycle"
+
+import "widgets/frame"
+
+use hero_db.system
+
+state db: int = 0 route
+state cfg_pattern: string = "*"
+state find_q: string = ""
+state edit_key: string = ""
+state edit_val: string = ""
+state ask_cfg_save: bool = false
+
+# Danger Zone confirmation modals
+state ask_flush: bool = false
+state ask_shutdown: bool = false
+
+query cfg_raw = hero_db.system.server_config_get(pattern=(cfg_pattern.trim() == "" ? "*" : cfg_pattern.trim()))
+    debounce 300ms
+query cur_size = hero_db.system.server_dbsize(req={db=db})
+    refresh every 15s
+
+let arr = json.decode(cfg_raw.?value.orValue("[]"), [string]).orValue([])
+let pair_count = size(arr) / 2
+let cfg_rows = lists.range(pair_count).map(i, {param=arr.slice(i * 2, i * 2 + 1).first().orValue(""), val=arr.slice(i * 2 + 1, i * 2 + 2).first().orValue("")})
+let key_cnt = cur_size.?value.orValue(0)
+
+action save_cfg() = call hero_db.system.server_config_set(req={key=edit_key.trim(), value=edit_val})
+    on ok
+        set ask_cfg_save = false
+        reload cfg_raw
+        toast ok ("Updated config '" + edit_key.trim() + "' = '" + edit_val + "'")
+        set edit_key = ""
+        set edit_val = ""
+    on err: toast error ("server_config_set: " + err.message)
+
+action flush_selected_db() = call hero_db.system.server_flushdb(req={db=db})
+    on ok
+        set ask_flush = false
+        reload cur_size
+        toast ok ("Flushed isolated database db " + string(db))
+    on err: toast error ("server_flushdb: " + err.message)
+
+action halt_daemon() = call hero_db.system.server_shutdown()
+    on ok
+        set ask_shutdown = false
+        toast error "hero_db daemon shutdown initiated"
+    on err: toast error ("server_shutdown: " + err.message)
+
+DbFrame active="sys_config" db=db crumbs=[{label="Databases", to="main"}, {label="System", to="sys_health"}, {label="Config & Danger Zone", to=""}]
+    on switch_db: set db = to_db
+    PageHead "Server Configuration & Danger Zone" sub=("Runtime CONFIG GET/SET parameters and guarded lifecycle operations · Active context: db " + string(db))
+        Button "Refresh Config" icon="refresh"
+            on click
+                reload cfg_raw
+                reload cur_size
+
+    Card title=("Runtime Configuration Parameters · " + string(size(cfg_rows)))
+        Column gap=3
+            Row gap=2 align=end wrap=true
+                Field "Parameter glob pattern"
+                    TextInput value<=>cfg_pattern placeholder="* (e.g. max* or databases)" mono=true
+                Button "Query CONFIG GET" size=sm tone=primary
+                    on click: reload cfg_raw
+            if cfg_raw.loading && size(cfg_rows) == 0
+                Skeleton rows=4
+            else
+                Table cfg_rows as row key=row.param find<=>find_q placeholder="Filter configuration keys…" page_size=20
+                    Col "Parameter" width="260px"
+                        Text row.param mono=true weight=bold
+                    Col "Current Value"
+                        Text row.val mono=true
+                    Col "Actions" width="160px" sort=false
+                        Button "Edit Value" size=sm
+                            on click
+                                set edit_key = row.param
+                                set edit_val = row.val
+
+            Divider
+            Row gap=2 align=end wrap=true
+                Field "Parameter key (CONFIG SET)"
+                    TextInput value<=>edit_key placeholder="e.g. maxclients" mono=true
+                Field "New value"
+                    TextInput value<=>edit_val placeholder="New parameter value…" mono=true
+                Button "Apply CONFIG SET…" disabled=(edit_key.trim() == "" || save_cfg.running)
+                    on click: set ask_cfg_save = true
+
+    Card title="Danger Zone (Destructive Operations)"
+        Column gap=3
+            Alert "Operations in this section erase database keys or stop the hero_db daemon for every client on this node." title="High-Impact Administrative Controls" tone="danger"
+
+            # 1. Flush Selected Database — strictly disabled/blocked on db 0!
+            Card title=("Flush Database · db " + string(db))
+                Row gap=3 align=center wrap=true
+                    Column gap=1 grow=1
+                        Text ("Erase all " + string(key_cnt) + " keys in db " + string(db) + " (FLUSHDB)") weight=bold
+                        if db == 0
+                            Text "Administrative database db 0 is permanently locked against bulk flushing (DB-KEY-R03, DB-SYS-R04). Switch to a non-zero database (1..999) to flush an isolated store." tone=danger size=14
+                        else
+                            Text ("Removes every key in isolated database db " + string(db) + ". Other databases (including db 0) are untouched.") tone=mut size=14
+                    if db == 0
+                        Button "Flush Locked on db 0" icon="lock" tone=danger disabled=true
+                    else
+                        Button ("Flush db " + string(db) + "…") tone=danger icon="trash" disabled=flush_selected_db.running
+                            on click: set ask_flush = true
+
+            # 2. Shutdown Server — requires typing "SHUTDOWN" verbatim!
+            Card title="Shutdown hero_db Server"
+                Row gap=3 align=center wrap=true
+                    Column gap=1 grow=1
+                        Text "Gracefully terminate the hero_db server process (SHUTDOWN)" weight=bold
+                        Text "Flushes pending writes and stops hero_db on this node. Requires typing SHUTDOWN verbatim to unlock confirmation." tone=mut size=14
+                    Button "Shutdown Server…" tone=danger
+                        on click: set ask_shutdown = true
+
+    Confirm ("Update runtime config '" + edit_key + "'?") open=ask_cfg_save effect=("Executes CONFIG SET " + edit_key + " " + edit_val + " on the live hero_db server.") object=[["Parameter", edit_key], ["New Value", edit_val]] verb="Apply Config" tone="primary"
+        on cancel: set ask_cfg_save = false
+        on confirm: save_cfg()
+
+    Confirm ("Flush isolated database db " + string(db) + "?") open=ask_flush effect=("Permanently deletes all " + string(key_cnt) + " keys in db " + string(db) + ". This cannot be undone.") object=[["Database", "db " + string(db)], ["Keys to erase", string(key_cnt)]] verb=("Flush db " + string(db)) tone="danger" type=("db " + string(db))
+        on cancel: set ask_flush = false
+        on confirm
+            if db > 0: flush_selected_db()
+
+    Confirm "Shutdown hero_db server?" open=ask_shutdown effect="Terminates the running hero_db daemon for every app and service on this Hero node until restarted via hero_proc." object=[["Service", "hero_db"], ["Impact", "All open databases go offline"]] verb="Shutdown Server" tone="danger" type="SHUTDOWN"
+        on cancel: set ask_shutdown = false
+        on confirm: halt_daemon()

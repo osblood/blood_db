@@ -1,0 +1,179 @@
+/// A list has a row for each place. The first list starts in the middle of all numbers, so it can grow to both sides.
+namespace datatypes
+
+priv const MIDDLE: u64 = 1u64 << 63
+
+priv fn list_claim(mut d: Db, key: [u8]) -> Head needs { std.sys.Fs } fails { space.Broken, Refused } {
+    let head = claim(mut d, key, .List)?
+    if head.fresh { head.n[0] = MIDDLE; head.n[1] = MIDDLE }
+    head
+}
+
+priv fn place_row(under_key: Vec<u8>, place: u64) -> Vec<u8> {
+    let r = under_key.clone()
+    push_be(mut r, place)
+    r
+}
+
+/// Puts values at the left or the right end, one after the other. The new length.
+pub fn Db.push(mut d: Db, key: [u8], values: Vec<Vec<u8>>, left: bool) -> u64 needs { std.sys.Fs } fails { space.Broken, Refused } {
+    let head = list_claim(mut d, key)?
+    let rows = under('L', key)
+    for v in values {
+        if left { head.n[0] -= 1 }
+        d.space.put(place_row(rows, if left { head.n[0] } else { head.n[1] }).view_of(), v.view_of())?
+        if !left { head.n[1] += 1 }
+    }
+    settle(mut d, key, head)?
+    head.n[1] - head.n[0]
+}
+
+/// Takes at most `count` values from an end. None: there is no list.
+pub fn Db.pop(mut d: Db, key: [u8], count: u64, left: bool) -> Option<Vec<Vec<u8>>> needs { std.sys.Fs } fails { space.Broken, Refused } {
+    let Some(head) = expect(mut d, key, .List)? else { return .None }
+    let rows = under('L', key)
+    let taken: Vec<Vec<u8>> = []
+    while taken.len() < count && head.n[0] < head.n[1] {
+        let place = if left { head.n[0] } else { head.n[1] - 1 }
+        let row = place_row(rows, place)
+        taken.push(d.space.get(row.view_of())? ?? [])
+        d.space.delete(row.view_of())?
+        if left { head.n[0] += 1 } else { head.n[1] -= 1 }
+    }
+    if taken.len() > 0 { settle(mut d, key, head)? }
+    .Some(taken)
+}
+
+pub fn Db.llen(mut d: Db, key: [u8]) -> u64 needs { std.sys.Fs } fails { space.Broken, Refused } {
+    if expect(mut d, key, .List)? is .Some(h) { h.n[1] - h.n[0] } else { 0 }
+}
+
+/// The places from `start` to `stop` in one of `n`, both in it, as first and one after the last. Below zero counts from the end.
+priv fn span(n: u64, start: i64, stop: i64) -> (u64, u64) {
+    let len = n.to_i64()
+    let from = if start < 0 { if start < 0 - len { 0 } else { len + start } } else if start > len { len } else { start }
+    let to = if stop < 0 { if stop < 0 - len { 0 } else { len + stop + 1 } } else if stop >= len { len } else { stop + 1 }
+    if from >= to { (0, 0) } else { (from.to_u64(), to.to_u64()) }
+}
+
+/// The values from place `from` up to `to`.
+priv fn places(d: Db, rows: Vec<u8>, from: u64, to: u64) -> Vec<Vec<u8>> needs { std.sys.Fs } fails { space.Broken } {
+    let found: Vec<Vec<u8>> = []
+    if from < to { d.space.range(place_row(rows, from).view_of(), place_row(rows, to).view_of()) { _, v => found.push(v.to_vec()); true }? }
+    found
+}
+
+pub fn Db.lrange(mut d: Db, key: [u8], start: i64, stop: i64) -> Vec<Vec<u8>> needs { std.sys.Fs } fails { space.Broken, Refused } {
+    let Some(head) = expect(mut d, key, .List)? else { return [] }
+    let (from, to) = span(head.n[1] - head.n[0], start, stop)
+    places(d, under('L', key), head.n[0] + from, head.n[0] + to)?
+}
+
+/// The place of `index`; below zero counts from the end. None: outside the list.
+priv fn place_of(head: Head, index: i64) -> Option<u64> {
+    let n = (head.n[1] - head.n[0]).to_i64()
+    if index >= n || index < 0 - n { return .None }
+    .Some(head.n[0] + (if index < 0 { n + index } else { index }).to_u64())
+}
+
+pub fn Db.lindex(mut d: Db, key: [u8], index: i64) -> Option<Vec<u8>> needs { std.sys.Fs } fails { space.Broken, Refused } {
+    let Some(head) = expect(mut d, key, .List)? else { return .None }
+    let Some(place) = place_of(head, index) else { return .None }
+    d.space.get(place_row(under('L', key), place).view_of())?
+}
+
+/// The list to change, when there is one. Another family is as no list: so hero_db has it for LSET and LREM.
+priv fn list_there(mut d: Db, key: [u8]) -> Option<Head> needs { std.sys.Fs } fails { space.Broken } {
+    let head = look(mut d, key)?
+    if head is .Some(h) && h.family is .List { head } else { .None }
+}
+
+pub fn Db.lset(mut d: Db, key: [u8], index: i64, value: [u8]) needs { std.sys.Fs } fails { space.Broken, Refused } {
+    let Some(head) = list_there(mut d, key)? else { fail refused("no such key") }
+    let Some(place) = place_of(head, index) else { fail refused("index out of range") }
+    d.space.put(place_row(under('L', key), place).view_of(), value)?
+}
+
+/// Throws `value` away `count` times from the left, or from the right when it is below zero; 0: each time. Says how often.
+pub fn Db.lrem(mut d: Db, key: [u8], count: i64, value: [u8]) -> u64 needs { std.sys.Fs } fails { space.Broken, Refused } {
+    let Some(head) = list_there(mut d, key)? else { return 0 }
+    let rows = under('L', key)
+    let hits: Vec<u64> = []
+    let place = head.n[0]
+    d.space.prefix(rows.view_of()) { _, v => if std.bytes.eq(v, value) { hits.push(place) }; place += 1; true }?
+    let most = if count == 0 { hits.len() } else { count.unsigned_abs() }
+    if hits.len() > most { hits = if count > 0 { hits.slice(0, most) } else { hits.slice(hits.len() - most, hits.len()) } }
+    if hits.is_empty() { return 0 }
+    // What is before the first one stays where it is. What comes after moves up.
+    let first = hits[0]
+    let rest = places(d, rows, first, head.n[1])?
+    let next: u64 = 0
+    let free = first
+    for i in 0..rest.len() {
+        if next < hits.len() && hits[next] == first + i { next += 1; continue }
+        if free != first + i { d.space.put(place_row(rows, free).view_of(), rest[i].view_of())? }
+        free += 1
+    }
+    for p in free..head.n[1] { d.space.delete(place_row(rows, p).view_of())? }
+    head.n[1] = free
+    settle(mut d, key, head)?
+    hits.len()
+}
+
+/// Keeps only the places from `start` to `stop`.
+pub fn Db.ltrim(mut d: Db, key: [u8], start: i64, stop: i64) needs { std.sys.Fs } fails { space.Broken, Refused } {
+    let Some(head) = expect(mut d, key, .List)? else { return () }
+    let rows = under('L', key)
+    let (from, to) = span(head.n[1] - head.n[0], start, stop)
+    let (first, last) = (head.n[0] + from, head.n[0] + to)
+    for p in head.n[0]..first { d.space.delete(place_row(rows, p).view_of())? }
+    for p in last..head.n[1] { d.space.delete(place_row(rows, p).view_of())? }
+    head.n[0] = first
+    head.n[1] = last
+    settle(mut d, key, head)?
+}
+
+/// Puts `value` before or after the first `pivot`. The new length; 0: no list, -1: no such value.
+pub fn Db.linsert(mut d: Db, key: [u8], before: bool, pivot: [u8], value: [u8]) -> i64 needs { std.sys.Fs } fails { space.Broken, Refused } {
+    let Some(head) = expect(mut d, key, .List)? else { return 0 }
+    let rows = under('L', key)
+    let at = head.n[0]
+    let found = false
+    d.space.prefix(rows.view_of()) { _, v => if std.bytes.eq(v, pivot) { found = true } else { at += 1 }; !found }?
+    if !found { return -1 }
+    if !before { at += 1 }
+    // The shorter side makes room.
+    if at - head.n[0] < head.n[1] - at {
+        let side = places(d, rows, head.n[0], at)?
+        head.n[0] -= 1
+        for i in 0..side.len() { d.space.put(place_row(rows, head.n[0] + i).view_of(), side[i].view_of())? }
+        d.space.put(place_row(rows, at - 1).view_of(), value)?
+    } else {
+        let side = places(d, rows, at, head.n[1])?
+        head.n[1] += 1
+        for i in 0..side.len() { d.space.put(place_row(rows, at + 1 + i).view_of(), side[i].view_of())? }
+        d.space.put(place_row(rows, at).view_of(), value)?
+    }
+    settle(mut d, key, head)?
+    (head.n[1] - head.n[0]).to_i64()
+}
+
+/// Takes the last of one list and puts it first in another, or in the same.
+pub fn Db.rpoplpush(mut d: Db, from: [u8], to: [u8]) -> Option<Vec<u8>> needs { std.sys.Fs } fails { space.Broken, Refused } {
+    let Some(taken) = d.pop(from, 1, false)? else { return .None }
+    let _ = d.push(to, [taken[0].clone()], true)?
+    .Some(taken[0].clone())
+}
+
+/// The places of `value`: from the `rank`th on, from the left or, below zero, from the right; at most `count`, 0: all.
+pub fn Db.lpos(mut d: Db, key: [u8], value: [u8], rank: i64, count: u64) -> Vec<u64> needs { std.sys.Fs } fails { space.Broken, Refused } {
+    if expect(mut d, key, .List)? is .None { return [] }
+    let hits: Vec<u64> = []
+    let i: u64 = 0
+    d.space.prefix(under('L', key).view_of()) { _, v => if std.bytes.eq(v, value) { hits.push(i) }; i += 1; true }?
+    if rank < 0 { hits.reverse() }
+    let skip = if rank == 0 { 0 } else { rank.unsigned_abs() - 1 }
+    if skip >= hits.len() { return [] }
+    let end = if count == 0 || count > hits.len() - skip { hits.len() } else { skip + count }
+    hits.slice(skip, end)
+}

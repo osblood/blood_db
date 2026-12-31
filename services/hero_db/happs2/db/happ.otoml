@@ -1,0 +1,20 @@
+O:
+format = "hero.happ/1"
+name   = "db"
+id     = "hero.db"
+title  = "DB"
+line   = "Explore your Hero's key-value, graph and vector data."
+stage  = "test"
+entry  = "views/main.hview"
+icon   = "database"
+group  = "Platform"
+
+[needs]
+services = ["hero_db", "hero_router"]
+rpc      = ["hero_db.kvs.*", "hero_db.graphdb.*", "hero_db.ontologydb.*", "hero_db.vectordb.*", "hero_db.system.*", "hero_router.remoting.*"]
+streams  = []
+store_mb = 2
+
+[limits]
+memory_mb      = 128
+fuel_per_event = 6000000000

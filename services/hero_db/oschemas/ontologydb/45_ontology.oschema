@@ -1,0 +1,17 @@
+# hero_db.ontologydb — result types
+
+# status message of loading an ontology
+OntologyLoadResult = {
+  result: str # status message (not "OK")
+}
+
+# names of stored ontologies
+OntologyListResult = {
+  ontologies: [str]
+}
+
+# status message and name of the created ontology
+OntologyCreateResult = {
+  result: str # status message
+  name:   str
+}

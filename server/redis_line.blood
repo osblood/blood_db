@@ -1,0 +1,125 @@
+/// One connection of a Redis program: what it keeps, and the commands about it. HELLO, CLIENT, SELECT and QUIT are
+/// answered here; INFO and CONFIG GET are those of the service with what only we know added; the rest goes to the service.
+namespace db.redis
+
+/// The most bytes of words in one command: a call to the service is 2 MiB at most, and there goes something around them.
+pub const LARGEST: u64 = 2_031_616
+
+/// Runs a command on the service.
+pub shareable service Backend { fn run(db: u32, words: Vec<Vec<u8>>) -> reply.Reply }
+
+/// What others may see of a connection.
+pub struct Seen { pub id: u64, pub addr: str, pub since: u64, pub name: str = "" }
+
+/// The connections that are open, and how many there ever were.
+pub struct Book { pub open: Map<u64, Seen>, pub accepted: u64 = 0 }
+
+pub shareable service Lines {
+    fn all() -> Vec<Seen>
+    fn accepted() -> u64
+    fn name(id: u64, name: str)
+    fn seconds() -> u64
+    /// How many may be open.
+    fn most() -> u64
+}
+
+pub layer Lines.In(book: std.sync.Mutex<Book>, most: u64): Lines needs { std.sys.Clock } {
+    fn all() -> Vec<Seen> { book.with { mut b => let all = [s.clone() for s in b.open.values_view()]; all.sort_by_key { s => s.id }; all } }
+    fn accepted() -> u64 { book.with { mut b => b.accepted } }
+    fn name(id: u64, name: str) { book.with { mut b => if b.open.get_cloned(id) is .Some(s) { b.open.insert(id, Seen { name: name.clone(), ..s }) } } }
+    fn seconds() -> u64 { std.sys.Clock.now() / 1_000_000_000 }
+    fn most() -> u64 { most }
+}
+
+/// What only the connection itself uses.
+@derive(Copy)
+pub struct Line { pub id: u64, pub db: u32 = 0, pub version: u8 = 2 }
+
+priv fn wrong(name: str) -> reply.Reply { reply.error("ERR wrong number of arguments for '$name' command") }
+
+/// Answers one command.
+pub fn Line.answer(mut l: Line, words: Vec<Vec<u8>>) -> reply.Reply needs { Backend, Lines } {
+    let name = (std.bytes.to_str(words[0].view_of()) ?? "").upper()
+    match name {
+        "QUIT" => return reply.ok(),
+        "HELLO" | "CLIENT" => {
+            let args: Vec<str> = []
+            for i in 1..words.len() { args.push(std.bytes.to_str(words[i].view_of()) catch { std.Malformed { .. } => return reply.error("ERR command argument must be valid UTF-8") }) }
+            return if name == "HELLO" { l.hello(args) } else { l.client(args) }
+        },
+        _ => (),
+    }
+    let size: u64 = 0
+    for w in words { size += w.len() + 5 }
+    if size > LARGEST { return reply.error("ERR command is too large: hero_db's RPC takes at most $LARGEST bytes") }
+    let r = Backend.run(l.db, words)
+    let second = if words.len() > 1 { std.bytes.to_str(words[1].view_of()) ?? "" } else { "" }
+    match name {
+        "SELECT" => { if !reply.is_error(r) && numbers.natural_of(second) is .Some(n) { l.db = n.to_u32() }; r },
+        "INFO" => match r { .Bulk { bytes } => reply.text(info(std.bytes.to_str(bytes.view_of()) ?? "", second.upper())), _ => r },
+        "CONFIG" => {
+            let third = if words.len() > 2 { std.bytes.to_str(words[2].view_of()) ?? "" } else { "" }
+            if second.upper() != "GET" || (third != "*" && third != "maxclients") { return r }
+            match r {
+                .Map { items } => { let all = [reply.text("maxclients"), reply.text("${Lines.most()}")]; reply.Reply.Map { items: both(all.to_vec(), items) } },
+                _ => r,
+            }
+        },
+        _ => r,
+    }
+}
+
+priv fn both(first: Vec<reply.Reply>, more: Vec<reply.Reply>) -> Vec<reply.Reply> { let all = first.clone(); for m in more { all.push(m.clone()) }; all }
+
+priv fn info(text: str, section: str) -> str needs { Lines } {
+    let t = text.clone()
+    if section == "" || section == "STATS" { t = t.replace("# Stats\r\n", "# Stats\r\ntotal_connections_received:${Lines.accepted()}\r\n") }
+    if section == "" || section == "CLIENTS" { t.push("# Clients\r\nconnected_clients:${Lines.all().len()}\r\nblocked_clients:0\r\ntracking_clients:0\r\nclients_in_timeout_table:0\r\n\r\n") }
+    t
+}
+
+/// None: the name is taken. Else why not.
+priv fn Line.set_name(l: Line, name: str) -> Option<str> needs { Lines } {
+    for c in std.bytes.of_str(name) { if c < 33 || c > 126 { return .Some("ERR Client names cannot contain spaces, newlines or special characters.") } }
+    Lines.name(l.id, name)
+    .None
+}
+
+/// `HELLO [version [SETNAME name]]`. The version counts only when the whole command is good.
+priv fn Line.hello(mut l: Line, args: Vec<str>) -> reply.Reply needs { Lines } {
+    let version = l.version
+    if !args.is_empty() { match args[0] { "2" => version = 2, "3" => version = 3, _ => return reply.error("NOPROTO unsupported protocol version") } }
+    let i: u64 = 1
+    let name: Option<str> = .None
+    while i < args.len() {
+        match args[i].upper() {
+            "AUTH" => return reply.error("ERR Client sent AUTH, but no password is set. Did you mean AUTH <username> <password>?"),
+            "SETNAME" => { if i + 1 >= args.len() { return reply.error("ERR syntax error") }; name = .Some(args[i + 1].clone()); i += 2 },
+            _ => return reply.error("ERR syntax error"),
+        }
+    }
+    if name is .Some(n) { if l.set_name(n) is .Some(no) { return reply.error(no) } }
+    l.version = version
+    reply.Reply.Map { items: [
+        reply.text("server"), reply.text("redis"), reply.text("version"), reply.text(database.REDIS_VERSION), reply.text("proto"), reply.int(version.to_u64()),
+        reply.text("id"), reply.int(l.id), reply.text("mode"), reply.text("standalone"), reply.text("role"), reply.text("master"), reply.text("modules"), reply.Reply.Array { items: [] },
+    ] }
+}
+
+priv fn seen_line(s: Seen, now: u64) -> str { "id=${s.id} addr=${s.addr} name=${s.name} age=${now - s.since}\n" }
+
+priv fn Line.client(l: Line, args: Vec<str>) -> reply.Reply needs { Lines } {
+    if args.is_empty() { return wrong("CLIENT") }
+    let all = Lines.all()
+    let now = Lines.seconds()
+    let own: Vec<Seen> = [s.clone() for s in all if s.id == l.id]
+    match args[0].upper() {
+        "LIST" => reply.text(std.text.join([seen_line(s, now) for s in all], "")),
+        "ID" => reply.int(l.id),
+        "INFO" => reply.text(std.text.join([seen_line(s, now) for s in own], "")),
+        "SETNAME" => if args.len() < 2 { wrong("CLIENT SETNAME") } else if l.set_name(args[1]) is .Some(no) { reply.error(no) } else { reply.ok() },
+        "GETNAME" => if own.is_empty() || own[0].name == "" { reply.Reply.Null } else { reply.text(own[0].name) },
+        "KILL" | "PAUSE" | "UNPAUSE" | "REPLY" | "TRACKINGINFO" => reply.error("ERR CLIENT ${args[0].upper()} is not supported"),
+        _ => reply.error("ERR unknown CLIENT subcommand '${args[0]}'"),
+    }
+}

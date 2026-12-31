@@ -1,0 +1,5 @@
+/// The answer to a command: its form on the wire, as JSON and as text for a person. And how a line of text becomes a command.
+Package {
+    name: "reply"
+    deps: [ Dep { name: "numbers", source: .Path { path: "../numbers" } } ]
+}

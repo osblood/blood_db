@@ -1,0 +1,146 @@
+/// The commands that are about the service, not about the data of one database.
+namespace database
+
+pub const REDIS_VERSION: str = "7.0.0"
+pub const CONFIG_SET_REFUSED: str = "CONFIG SET is not supported: hero_db reads its settings from hero_router at start; set it there and restart"
+
+/// What COMMAND lists.
+priv const COMMANDS: [str; 118] = [
+    "PING", "ECHO", "HELLO", "QUIT", "SELECT", "COMMAND", "GET", "SET", "MGET", "MSET", "DEL", "EXISTS", "EXPIRE",
+    "PEXPIRE", "EXPIREAT", "PEXPIREAT", "PERSIST", "TTL", "PTTL", "EXPIRETIME", "PEXPIRETIME", "KEYS", "SCAN", "INCR",
+    "INCRBY", "DECR", "DECRBY", "APPEND", "INCRBYFLOAT", "STRLEN", "GETRANGE", "SETRANGE", "SETNX", "SETEX", "PSETEX",
+    "GETSET", "GETDEL", "GETEX", "TYPE", "HSET", "HGET", "HMSET", "HMGET", "HGETALL", "HDEL", "HEXISTS", "HLEN",
+    "HKEYS", "HVALS", "HINCRBY", "HINCRBYFLOAT", "HSETNX", "HSCAN", "LPUSH", "RPUSH", "LPOP", "RPOP", "LRANGE",
+    "LLEN", "LINDEX", "LSET", "LREM", "LTRIM", "LINSERT", "LPOS", "RPOPLPUSH", "HRANDFIELD", "SADD", "SREM",
+    "SMEMBERS", "SISMEMBER", "SCARD", "SPOP", "SUNION", "SINTER", "SDIFF", "SSCAN", "SMOVE", "SINTERSTORE",
+    "SUNIONSTORE", "SDIFFSTORE", "SINTERCARD", "SMISMEMBER", "SRANDMEMBER", "ZADD", "ZREM", "ZSCORE", "ZMSCORE",
+    "ZCARD", "ZCOUNT", "ZINCRBY", "ZRANK", "ZREVRANK", "ZRANGE", "ZREVRANGE", "ZRANGEBYSCORE", "XADD", "XLEN",
+    "XRANGE", "XREVRANGE", "XREAD", "XINFO", "XTRIM", "XDEL", "XGROUP", "XREADGROUP", "XACK", "XPENDING", "COMPACT",
+    "CHECKPOINT", "SHUTDOWN", "MEMORY", "DBSIZE", "FLUSHDB", "INFO", "CONFIG", "CLIENT", "DEBUG",
+]
+
+priv fn text_of(words: Vec<Vec<u8>>, i: u64) -> str { if i < words.len() { std.bytes.to_str(words[i].view_of()) ?? "" } else { "" } }
+
+priv fn wrong(name: str) -> reply.Reply { reply.error("ERR wrong number of arguments for '$name' command") }
+
+/// The commands that need no database at all. None: it is not one of them.
+priv fn talk(name: str, words: Vec<Vec<u8>>) -> Option<reply.Reply> {
+    if name == "ECHO" { return .Some(if words.len() == 2 { reply.bulk(words[1].clone()) } else { wrong(name) }) }
+    if name != "PING" && name != "COMMAND" && name != "SELECT" && name != "CONFIG" { return .None }
+    for w in words { if !std.bytes.is_valid_utf8(w.view_of()) { return .Some(reply.error("ERR command argument must be valid UTF-8")) } }
+    let sub = text_of(words, 1)
+    .Some(match name {
+        "PING" => if words.len() == 1 { reply.Reply.Simple { text: "PONG" } } else { reply.bulk(words[1].clone()) },
+        "COMMAND" => if words.len() == 1 { names_reply(COMMANDS) } else if sub.upper() == "COUNT" { reply.int(COMMANDS.len()) } else { reply.Reply.Array { items: [] } },
+        "SELECT" => {
+            if words.len() == 1 { return .Some(wrong(name)) }
+            let n: Option<u64> = try std.num.parse_u64(sub)
+            match n { .None => reply.error("ERR invalid DB index"), .Some(i) => if i >= MOST { reply.error("ERR DB index is out of range") } else { reply.ok() } }
+        },
+        _ => {
+            if words.len() == 1 { return .Some(wrong(name)) }
+            match sub.upper() {
+                "GET" => {
+                    if words.len() < 3 { return .Some(wrong("CONFIG GET")) }
+                    let asked = text_of(words, 2)
+                    if asked != "*" && asked != "databases" { return .Some(reply.Reply.Map { items: [] }) }
+                    reply.Reply.Map { items: [reply.text("databases"), reply.text("$MOST")] }
+                },
+                "SET" => reply.error("ERR $CONFIG_SET_REFUSED"),
+                "RESETSTAT" | "REWRITE" => reply.error("ERR CONFIG ${sub.upper()} is not supported"),
+                _ => reply.error("ERR unknown CONFIG subcommand '$sub'"),
+            }
+        },
+    })
+}
+
+priv fn names_reply(all: [str]) -> reply.Reply { reply.Reply.Array { items: [reply.text(s) for s in all] } }
+
+// ---- what the process uses
+
+/// Read from /proc; zeros where there is none.
+pub struct Usage { pub resident: u64 = 0, pub size: u64 = 0, pub peak: u64 = 0, pub user: f64 = 0.0, pub system: f64 = 0.0 }
+
+pub fn usage() -> Usage needs { std.sys.Fs } {
+    let u = Usage {}
+    let status = std.sys.Fs.read_text("/proc/self/status") catch { _ => return u }
+    for line in status.split("\n") {
+        let parts: Vec<str> = [p.clone() for p in line.replace("\t", " ").split(" ") if p != ""]
+        if parts.len() < 2 { continue }
+        let kb: u64 = std.num.parse_u64(parts[1]) ?? 0
+        match parts[0] { "VmRSS:" => u.resident = kb * 1024, "VmSize:" => u.size = kb * 1024, "VmHWM:" => u.peak = kb * 1024, _ => () }
+    }
+    // The name of the program stands between brackets and may hold spaces; the times are the 12th and 13th word after it,
+    // in hundredths of a second.
+    let stat = std.sys.Fs.read_text("/proc/self/stat") catch { _ => return u }
+    let after: Vec<str> = stat.split(") ")
+    let words: Vec<str> = after[after.len() - 1].split(" ")
+    if words.len() > 13 {
+        u.user = (std.num.parse_u64(words[11]) ?? 0).to_f64() / 100.0
+        u.system = (std.num.parse_u64(words[12]) ?? 0).to_f64() / 100.0
+    }
+    u
+}
+
+/// As INFO and MEMORY show it: `1.50M`.
+priv fn short_bytes(n: u64) -> str {
+    let shown = ""
+    let (by, unit): (u64, str) = if n >= 1_073_741_824 { (1_073_741_824, "G") } else if n >= 1_048_576 { (1_048_576, "M") } else if n >= 1024 { (1024, "K") } else { return "${n}B" }
+    std.text.push_f64(mut shown, n.to_f64() / by.to_f64(), 2)
+    "$shown$unit"
+}
+
+priv fn memory(words: Vec<Vec<u8>>, dir: str, open: u64) -> reply.Reply needs { std.sys.Fs } {
+    if words.len() < 2 { return wrong("MEMORY") }
+    match text_of(words, 1).upper() {
+        "USAGE" => reply.int(folder_size(dir)),
+        "STATS" => {
+            let u = usage()
+            reply.Reply.Array { items: [
+                reply.text("VmSize"), reply.text("${u.size / 1024}"), reply.text("VmRSS"), reply.text("${u.resident / 1024}"),
+                reply.text("open_databases"), reply.int(open),
+            ] }
+        },
+        "DOCTOR" => reply.text("Hi! I can't find any obvious memory issues. Resident memory is ${short_bytes(usage().resident)}, on-disk data is ${short_bytes(folder_size(dir))}, across $open open database(s). Note: hero_db uses memory-mapped on-disk storage, so most data lives on disk rather than RAM."),
+        _ => reply.error("ERR unknown MEMORY subcommand"),
+    }
+}
+
+/// What INFO tells of the service.
+priv struct Facts { priv version: str, priv dir: str, priv seconds: u64, priv open: u64, priv commands: u64, priv db: u64, priv keys: u64, priv pid: u64 }
+
+/// The text of INFO: all of it, or one section.
+priv fn info_text(section: str, f: Facts) -> str needs { std.sys.Fs } {
+    let wish = section.upper()
+    let u = usage()
+    let all: Vec<str> = []
+    let part = ["SERVER", "MEMORY", "STATS", "REPLICATION", "CPU", "CLUSTER", "KEYSPACE"]
+    for p in part {
+        if wish != "" && wish != p { continue }
+        match p {
+            "SERVER" => {
+                for l in ["# Server", "redis_version:$REDIS_VERSION", "hero_db_version:${f.version}", "redis_mode:standalone", "os:linux", "arch_bits:64",
+                    "process_id:${f.pid}", "data_dir:${f.dir}", "tcp_port:0", "uptime_in_seconds:${f.seconds}", "uptime_in_days:${f.seconds / 86_400}",
+                    "open_databases:${f.open}", ""] { all.push(l.clone()) }
+            },
+            "MEMORY" => {
+                let (rss, peak) = (short_bytes(u.resident), short_bytes(u.peak))
+                for l in ["# Memory", "used_memory:${u.resident}", "used_memory_human:$rss", "used_memory_rss:${u.resident}", "used_memory_rss_human:$rss",
+                    "used_memory_peak:${u.peak}", "used_memory_peak_human:$peak", "maxmemory:0", "maxmemory_human:0B", "maxmemory_policy:noeviction", ""] { all.push(l.clone()) }
+            },
+            "STATS" => { for l in ["# Stats", "total_commands_processed:${f.commands}", "rejected_connections:0", "evicted_keys:0", ""] { all.push(l.clone()) } },
+            "REPLICATION" => { for l in ["# Replication", "role:master", "connected_slaves:0", ""] { all.push(l.clone()) } },
+            "CPU" => {
+                let (system, user) = ("", "")
+                std.text.push_f64(mut system, u.system, 6)
+                std.text.push_f64(mut user, u.user, 6)
+                for l in ["# CPU", "used_cpu_sys:$system", "used_cpu_user:$user", ""] { all.push(l.clone()) }
+            },
+            "CLUSTER" => { for l in ["# Cluster", "cluster_enabled:0", ""] { all.push(l.clone()) } },
+            _ => { all.push("# Keyspace"); all.push("db${f.db}:keys=${f.keys},expires=0,avg_ttl=0") },
+        }
+    }
+    let text = ""
+    for l in all { text.push(l); text.push("\r\n") }
+    text
+}

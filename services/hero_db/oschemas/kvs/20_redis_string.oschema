@@ -1,0 +1,57 @@
+# hero_db.kvs — key-space, string, and server-info result types
+
+# key count and size summary of the current database
+ServerStats = {
+  keys:    u32
+  db_size: str # human-readable
+  memory:  str # "N/A" if untracked
+  uptime:  str # "N/A" if untracked
+}
+
+# server health plus the admin database's stats (redis_info); not per caller
+ServerInfo = {
+  status:     str         # "ok"=healthy
+  current_db: u32         # always 0: the summary is read from the admin database
+  stats:      ServerStats
+}
+
+# keys matching a pattern with their count
+KeysResult = {
+  keys:  [str]
+  count: u32
+}
+
+# value of a string key; empty value with key_type "none" means absent
+GetResult = {
+  value:    str # ""=absent
+  key_type: str # KeyType; "none"=absent
+}
+
+# list of values in command order
+ValuesResult = {
+  values: [str]
+}
+
+# set members, unordered
+MembersResult = {
+  members: [str]
+}
+
+# one SCAN page; keep calling with the returned cursor until it is "0"
+ScanResult = {
+  cursor: str   # "0"=done
+  keys:   [str]
+}
+
+# outcome of a raw Redis command; Redis errors come back with error=true, not as an RPC error
+ExecResult = {
+  result:     str  # raw RESP reply (JSON)
+  display:    str
+  error:      bool
+  elapsed_ms: u64
+}
+
+# outcome of command_exec
+CommandExecResult = {
+  reply: obin # encoded as hero_db_types::reply describes
+}

@@ -1,0 +1,138 @@
+# Workspace Detail, Vector Cache & Quality Tiers (MEM-SPACE-S02):
+# Inspects `workspace_stats`, `embedder_identity` (precision & quantization
+# quality tier), per-collection vector counts, RAM vs DB storage (`stats.stats`),
+# sidecar-only workspace rebuild (`qa_rebuild_start`), and guarded per-collection
+# vector clear / DB drop (`index_clear`, `index_delete_db`).
+
+view workspace "Workspace Detail"
+
+import "widgets/frame"
+
+use hero_memory.workspace
+use hero_memory.stats
+use hero_memory.index
+use hero_memory.qa
+
+state ws: string = "default" route
+state name: string = "" route
+state sel_col: string = "" route
+
+state confirm_rebuild: bool = false
+state clear_col: string = ""
+state drop_col: string = ""
+
+let cur_ws = ws == "" ? "default" : ws
+let eff_name = name != "" ? name : cur_ws
+
+query wstat = hero_memory.workspace.workspace_stats(name=eff_name)
+    remote
+query winfo = hero_memory.workspace.workspace_get(sid=eff_name)
+    remote
+
+let c_rows = wstat.?value.?collection_stats.orValue([]).filter(c, c.collection != "").map(c, {col=c.collection, docs=c.doc_count})
+let eff_col = sel_col != "" ? sel_col : c_rows.map(c, c.col).first().orValue("")
+
+query col_stat = hero_memory.stats.stats(req={workspace=eff_name, collection=eff_col})
+    when eff_col != ""
+    remote
+
+action rebuild_ws = call hero_memory.qa.qa_rebuild_start(req={workspace=eff_name})
+    remote
+    on ok
+        set confirm_rebuild = false
+        toast ok ("Started sidecar rebuild job " + result.key)
+    on err: toast error err.message
+
+action do_clear_col = call hero_memory.index.index_clear(req={workspace=eff_name, collection=clear_col})
+    remote
+    on ok
+        toast ok ("Cleared vectors in " + clear_col)
+        set clear_col = ""
+        reload wstat
+        reload col_stat
+    on err: toast error err.message
+
+action do_drop_col = call hero_memory.index.index_delete_db(req={workspace=eff_name, collection=drop_col})
+    remote
+    on ok
+        toast ok ("Dropped collection index DB " + drop_col)
+        set drop_col = ""
+        reload wstat
+    on err: toast error err.message
+
+MemFrame active="workspace" ws=eff_name crumbs=[{label="Workspaces", to=("workspaces?ws=" + eff_name)}, {label=eff_name, to=""}]
+    on workspace_change
+        set ws = ws
+        set name = ws
+    PageHead ("Workspace · " + eff_name) sub=(winfo.?value.?description.orValue("Vector index & sidecar namespace"))
+        if eff_name == "default"
+            Pill "Protected Default Workspace" tone=info
+        Button "Refresh" icon="refresh" size=sm
+            on click
+                reload wstat
+                reload winfo
+                if eff_col != "": reload col_stat
+        Button "Agent Memories" icon="notes" size=sm
+            on click: go memories(ws=eff_name)
+        Button "Rebuild from Sidecars…" icon="refresh" tone=primary size=sm
+            on click: set confirm_rebuild = true
+
+    LoadError of=wstat method="hero_memory.workspace.workspace_stats" retry=true
+        on retry
+            reload wstat
+            reload winfo
+
+    if wstat.?value.hasValue() && size(c_rows) == 0
+        Text "No collection namespaces to list yet." tone=mut size=14
+    Dashboard min=200
+        StatCard "Total Indexed Docs" value=string(wstat.?value.?doc_count.orValue(0)) hint=(string(wstat.?value.?collection_count.orValue(0)) + " collections in workspace") loading=(wstat.loading && !wstat.?value.hasValue())
+        StatCard "Pinned Embedder" value=wstat.?value.?embedder_model.orValue("bge-base-q3") hint=(string(wstat.?value.?embed_dim.orValue(768)) + " dimensions · immutable") loading=(wstat.loading && !wstat.?value.hasValue())
+        StatCard "Precision & Quality" value=wstat.?value.?embedder_identity.?precision.orValue(col_stat.?value.?config.?embedding_precision.orValue("q3 / f32")) hint=("Quality tier: " + string(wstat.?value.?embedder_identity.?quality.orValue(col_stat.?value.?config.?quality_level.orValue(3)))) loading=(wstat.loading && !wstat.?value.hasValue())
+        StatCard "Storage Footprint" value=(string(math.round(wstat.?value.?storage_mb.orValue(0.0) * 100.0) / 100.0) + " MB") hint=("Reranker: " + (wstat.?value.?reranker_model.orValue("") != "" ? wstat.?value.?reranker_model.orValue("") : "disabled")) loading=(wstat.loading && !wstat.?value.hasValue())
+
+    El style="display:grid;grid-template-columns:minmax(0, 1fr) 360px;gap:16px;align-items:start"
+        Card padding=4
+            Column gap=2
+                Heading ("Collection Namespaces (" + string(size(c_rows)) + ")") size=16.0
+                if wstat.loading && size(c_rows) == 0
+                    Skeleton rows=5
+                elif size(c_rows) == 0
+                    EmptyState "No collections indexed in this workspace yet. Index a collection or add Agent Memories."
+                else
+                    Table c_rows as c key=c.col search=false
+                        on select: set sel_col = key
+                        Col "Collection Namespace" by=c.col
+                            Code c.col
+                        Col "Indexed Vectors" width="130px" by=c.docs align=right
+                            Text string(c.docs)
+                        Col "Actions" width="240px"
+                            Row gap=1
+                                Button "Cache Stats" size=sm tone=(eff_col == c.col ? "primary" : "neutral")
+                                    on click: set sel_col = c.col
+                                if eff_name != "default" || c.col.startsWith("test_")
+                                    Button "Clear…" size=sm
+                                        on click: set clear_col = c.col
+                                    Button "Drop DB…" size=sm tone=danger
+                                        on click: set drop_col = c.col
+
+        Card padding=4
+            Column gap=2
+                Heading (eff_col != "" ? "Cache Tier · " + eff_col : "Vector Cache Inspector") size=15.0
+                if eff_col == ""
+                    Text "Select a collection namespace on the left to inspect its HNSW RAM and disk footprint." tone=mut size=14
+                elif col_stat.loading && !col_stat.?value.hasValue()
+                    Skeleton rows=4
+                else
+                    KeyValue [["Namespace", eff_col], ["Exists", col_stat.?value.?exists.orValue(false) ? "Yes" : "No"], ["Dimensions", string(col_stat.?value.?config.?embed_dim.orValue(768))], ["Precision", col_stat.?value.?config.?embedding_precision.orValue("—")], ["Quality Tier", string(col_stat.?value.?config.?quality_level.orValue(0))], ["Bytes / Value", string(col_stat.?value.?config.?bytes_per_value.orValue(4)) + " B"], ["Docs in Memory", string(col_stat.?value.?documents.?in_memory.orValue(0))], ["Docs in Storage", string(col_stat.?value.?documents.?in_storage.orValue(0))], ["Vector RAM", string(col_stat.?value.?memory.?vectors_mb.orValue(0.0)) + " MB"], ["DB Disk", string(col_stat.?value.?storage.?db_mb.orValue(0.0)) + " MB"]]
+
+    Confirm open=confirm_rebuild title=("Rebuild Workspace " + eff_name + " from Sidecars?") effect="Re-embeds existing Q&A sidecars on disk into this workspace's vector index without making slow LLM extraction calls." object=[["Workspace", eff_name], ["Embedder", wstat.?value.?embedder_model.orValue("bge-base-q3")]] verb="Rebuild from Sidecars" tone=primary type=eff_name
+        on confirm: rebuild_ws()
+        on cancel: set confirm_rebuild = false
+
+    Confirm open=(clear_col != "") title=("Clear vectors in " + clear_col + "?") effect=("Removes all vector rows in this collection namespace within workspace " + eff_name + ".") object=[["Workspace", eff_name], ["Collection", clear_col]] verb="Clear Vectors" tone=danger type=clear_col
+        on confirm: do_clear_col()
+        on cancel: set clear_col = ""
+
+    Confirm open=(drop_col != "") title=("Drop index DB for " + drop_col + "?") effect=("Deletes the underlying HNSW database namespace for this collection inside workspace " + eff_name + ".") object=[["Workspace", eff_name], ["Collection", drop_col]] verb="Drop DB" tone=danger type=drop_col
+        on confirm: do_drop_col()
+        on cancel: set drop_col = ""

@@ -1,0 +1,165 @@
+/// The protocol of Redis as the server sees it.
+namespace resp
+
+/// The largest word that a request may have.
+priv const LARGEST: i64 = 536_870_912
+priv const DEEPEST: u64 = 128
+priv const CR: u8 = 13
+priv const LF: u8 = 10
+
+/// What the bytes that came in so far have to say.
+pub enum Request {
+    /// Not a whole request yet. There is no use in looking again before there are `least` bytes.
+    More { least: u64 },
+    /// The words of a command, and how many bytes they took. No words: an empty line, which asks nothing.
+    Words { words: Vec<Vec<u8>>, used: u64 },
+    /// A whole request that is no command: `line` is the answer.
+    Refused { line: str, used: u64 },
+    /// This is not the protocol, and there is no way to find the next request.
+    Broken,
+}
+
+/// The place after the next CR LF. 0: it is not there yet.
+priv fn line_end(b: [u8], from: u64) -> u64 {
+    let i = from
+    while i + 1 < b.len {
+        if b[i] == CR && b[i + 1] == LF { return i + 2 }
+        i += 1
+    }
+    0
+}
+
+priv enum Length { Known { n: i64, after: u64 }, Later, Wrong }
+
+priv fn length(b: [u8], from: u64) -> Length {
+    let after = line_end(b, from)
+    if after == 0 { return if b.len > from + 64 { Length.Wrong } else { Length.Later } }
+    match numbers.int_of(b[from..after - 2]) { .Some(n) => if n < -1 { Length.Wrong } else { Length.Known { n, after } }, .None => Length.Wrong }
+}
+
+/// The first request in `b`.
+pub fn read(b: [u8]) -> Request {
+    if b.len == 0 { return Request.More { least: 1 } }
+    match b[0] {
+        '*' => read_list(b),
+        '+' | '-' | ':' | '$' => match skip(b, 0, 0) {
+            .End { at } => Request.Refused { line: "ERR invalid command format", used: at },
+            .Later { least } => Request.More { least },
+            .Wrong => Request.Broken,
+        },
+        _ => read_line(b),
+    }
+}
+
+priv fn read_list(b: [u8]) -> Request {
+    let (n, at) = match length(b, 1) {
+        .Known { n, after } => (n, after),
+        .Later => return Request.More { least: b.len + 1 },
+        .Wrong => return Request.Broken,
+    }
+    if n < 0 { return Request.Refused { line: "ERR empty command", used: at } }
+    let words: Vec<Vec<u8>> = []
+    let odd = false
+    for _ in 0..n {
+        // A word, which is what nearly every one is; another kind is passed over, to refuse the whole of it.
+        if at < b.len && b[at] == '$' {
+            match length(b, at + 1) {
+                .Later => return Request.More { least: b.len + 1 },
+                .Wrong => return Request.Broken,
+                .Known { n: size, after } => {
+                    if size < 0 { odd = true; at = after; continue }
+                    if size > LARGEST { return Request.Broken }
+                    let end = after + size.to_u64()
+                    if end + 2 > b.len { return Request.More { least: end + 2 } }
+                    if b[end] != CR || b[end + 1] != LF { return Request.Broken }
+                    if !odd { words.push(b[after..end].to_vec()) }
+                    at = end + 2
+                },
+            }
+            continue
+        }
+        match skip(b, at, 1) {
+            .End { at: next } => { odd = true; at = next },
+            .Later { least } => return Request.More { least },
+            .Wrong => return Request.Broken,
+        }
+    }
+    if odd { Request.Refused { line: "ERR invalid command argument", used: at } } else { Request.Words { words, used: at } }
+}
+
+priv enum Skipped { End { at: u64 }, Later { least: u64 }, Wrong }
+
+/// Passes over one value of any kind.
+priv fn skip(b: [u8], from: u64, depth: u64) -> Skipped {
+    if depth > DEEPEST { return Skipped.Wrong }
+    if from >= b.len { return Skipped.Later { least: b.len + 1 } }
+    match b[from] {
+        '+' | '-' => { let after = line_end(b, from + 1); if after == 0 { Skipped.Later { least: b.len + 1 } } else { Skipped.End { at: after } } },
+        ':' => match line_end(b, from + 1) {
+            0 => Skipped.Later { least: b.len + 1 },
+            after => if numbers.int_of(b[from + 1..after - 2]) is .Some(_) { Skipped.End { at: after } } else { Skipped.Wrong },
+        },
+        '$' | '*' => match length(b, from + 1) {
+            .Later => Skipped.Later { least: b.len + 1 },
+            .Wrong => Skipped.Wrong,
+            .Known { n, after } => {
+                if n < 0 { return Skipped.End { at: after } }
+                if b[from] == '$' {
+                    if n > LARGEST { return Skipped.Wrong }
+                    let end = after + n.to_u64() + 2
+                    return if end > b.len { Skipped.Later { least: end } } else if b[end - 2] != CR || b[end - 1] != LF { Skipped.Wrong } else { Skipped.End { at: end } }
+                }
+                let at = after
+                for _ in 0..n { match skip(b, at, depth + 1) { .End { at: next } => at = next, s => return s } }
+                Skipped.End { at }
+            },
+        },
+        _ => Skipped.Wrong,
+    }
+}
+
+/// A line as a person types it, with words between double quotes.
+priv fn read_line(b: [u8]) -> Request {
+    let end: u64 = 0
+    while end < b.len && b[end] != LF { end += 1 }
+    if end == b.len { return Request.More { least: b.len + 1 } }
+    let words: Vec<Vec<u8>> = []
+    let word: Vec<u8> = []
+    let quoted = false
+    for i in 0..(if end > 0 && b[end - 1] == CR { end - 1 } else { end }) {
+        let c = b[i]
+        if c == '"' { quoted = !quoted }
+        else if (c == ' ' || c == 9) && !quoted { if !word.is_empty() { words.push(word); word = [] } }
+        else { word.push(c) }
+    }
+    if !word.is_empty() { words.push(word) }
+    Request.Words { words, used: end + 1 }
+}
+
+// ---- answers
+
+/// Writes an answer in version 2 or 3 of the protocol.
+pub fn write(mut out: std.bytes.Bytes, r: reply.Reply, version: u8) {
+    match r {
+        .Simple { text } => line(mut out, "+", text),
+        .Error { text } | .Failure { text } => line(mut out, "-", text),
+        .Int { n } => line(mut out, ":", "$n"),
+        .Bulk { bytes } => { line(mut out, "$", "${bytes.len()}"); out.push_bytes(bytes.view_of()); out.push_byte(CR); out.push_byte(LF) },
+        .Null => if version >= 3 { line(mut out, "_", "") } else { line(mut out, "$", "-1") },
+        .NullArray | .NullMap => if version >= 3 { line(mut out, "_", "") } else { line(mut out, "*", "-1") },
+        .Array { items } => { line(mut out, "*", "${items.len()}"); for i in items { write(mut out, i, version) } },
+        .Map { items } => {
+            if version >= 3 { line(mut out, "%", "${items.len() / 2}") } else { line(mut out, "*", "${items.len()}") }
+            for i in items { write(mut out, i, version) }
+        },
+        .Double { x } => if version >= 3 { line(mut out, ",", numbers.float_text(x)) } else { write(mut out, reply.text(numbers.float_text(x)), version) },
+    }
+}
+
+/// A line may not hold a line break.
+priv fn line(mut out: std.bytes.Bytes, mark: str, text: str) {
+    out.push_bytes(std.bytes.of_str(mark).view_of())
+    for c in std.bytes.of_str(text) { out.push_byte(if c == CR || c == LF { ' ' } else { c }) }
+    out.push_byte(CR)
+    out.push_byte(LF)
+}

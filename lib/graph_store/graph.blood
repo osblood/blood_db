@@ -1,0 +1,426 @@
+/// The nodes and edges are hashes and sets under names that begin with `G:`, as in hero_db, so the commands on names see them:
+///
+///     G:n:<id>, G:e:<id>            a hash: `_type`, `_created`, for an edge `_from` and `_to`, and the properties
+///     G:out:<node>, G:in:<node>     the edges of a node; with `:<type>` behind it those of one type
+///     G:ntype:<type>, G:etype:<type>     all of one type
+///     G:counter:node, G:counter:edge     the last id
+///     G:ontology:<name>, G:ontology:_active, G:ontology:_list
+namespace graph_store
+
+pub struct Property { pub key: str, pub value: str }
+pub struct NodeSpec { pub kind: str, pub properties: Vec<Property> }
+pub struct EdgeSpec { pub kind: str, pub from_node: u64, pub to_node: u64, pub properties: Vec<Property> }
+
+/// What is remembered beside the database: the ontology in use, and whether it is enforced.
+pub struct Graph { priv strict: bool, priv active: Option<Ontology>, priv active_name: str }
+
+pub fn Graph.new() -> Graph { Graph { strict: true, active: .None, active_name: "" } }
+
+/// An ontology is enforced, or only there to be looked at. After a restart it is enforced again.
+pub fn Graph.set_strict(mut g: Graph, on: bool) { g.strict = on }
+
+priv const NODE_COUNTER: [u8] = b"G:counter:node"
+priv const EDGE_COUNTER: [u8] = b"G:counter:edge"
+priv const ACTIVE: [u8] = b"G:ontology:_active"
+priv const ONTOLOGIES: [u8] = b"G:ontology:_list"
+
+priv fn b(s: str) -> Vec<u8> { std.bytes.of_str(s) }
+priv fn text(v: Vec<u8>) -> str { std.bytes.to_str(v.view_of()) ?? "" }
+priv fn id_of(v: Vec<u8>) -> Option<u64> { numbers.natural_of(text(v)) }
+
+priv fn node_name(id: u64) -> Vec<u8> { b("G:n:$id") }
+priv fn edge_name(id: u64) -> Vec<u8> { b("G:e:$id") }
+
+priv fn pair(key: str, value: str) -> datatypes.Pair { datatypes.Pair { field: b(key), value: b(value) } }
+
+priv fn missing(what: str, id: u64) -> datatypes.Refused { datatypes.refused("$what $id not found") }
+
+/// The ontology that new nodes and edges have to obey, if one is in use.
+priv fn Graph.refresh(mut g: Graph, mut d: datatypes.Db) needs { std.sys.Fs } fails { space.Broken, datatypes.Refused } {
+    let Some(name) = d.get(ACTIVE)? else { g.active = .None; g.active_name = ""; return () }
+    if g.active is .Some(_) && g.active_name == text(name) { return () }
+    let Some(json) = d.hget(b("G:ontology:${text(name)}").view_of(), b"data")? else {
+        fail space.Broken { text: "active ontology '${text(name)}' has no stored definition; clear 'G:ontology:_active' to continue without one" }
+    }
+    g.active = .Some(read_ontology(text(json))?)
+    g.active_name = text(name)
+}
+
+priv fn type_of(mut d: datatypes.Db, node: u64, role: str) -> str needs { std.sys.Fs } fails { space.Broken, datatypes.Refused } {
+    let Some(t) = d.hget(node_name(node).view_of(), b"_type")? else { fail missing(role, node) }
+    text(t)
+}
+
+// ---------------------------------------------------------------- nodes
+
+pub fn Graph.add_nodes(mut g: Graph, mut d: datatypes.Db, nodes: Vec<NodeSpec>) -> Vec<u64> needs { std.sys.Fs } fails { space.Broken, datatypes.Refused } {
+    if nodes.is_empty() { return [] }
+    if g.strict {
+        g.refresh(mut d)?
+        if g.active is .Some(o) { for n in nodes { check_concept(o, n.kind)? } }
+    }
+    let first = d.incr_by(NODE_COUNTER, nodes.len().to_i64())? - nodes.len().to_i64() + 1
+    if first < 1 { fail space.Broken { text: "node id counter is corrupt: allocated a non-positive id" } }
+    let ids: Vec<u64> = []
+    for n in nodes {
+        let id = first.to_u64() + ids.len()
+        let fields: Vec<datatypes.Pair> = [pair("_type", n.kind), pair("_created", "${d.time()}")]
+        for p in n.properties { fields.push(pair(p.key, p.value)) }
+        let _ = d.hset(node_name(id).view_of(), fields)?
+        let _ = d.sadd(b("G:ntype:${n.kind}").view_of(), [b("$id")])?
+        ids.push(id)
+    }
+    ids
+}
+
+pub fn Graph.node(g: Graph, mut d: datatypes.Db, id: u64) -> Vec<Property> needs { std.sys.Fs } fails { space.Broken, datatypes.Refused } {
+    let all = properties(mut d, node_name(id))?
+    if all.is_empty() { fail missing("node", id) }
+    all
+}
+
+priv fn properties(mut d: datatypes.Db, name: Vec<u8>) -> Vec<Property> needs { std.sys.Fs } fails { space.Broken, datatypes.Refused } {
+    [Property { key: text(p.field), value: text(p.value) } for p in d.hgetall(name.view_of())?]
+}
+
+pub fn Graph.set_node(g: Graph, mut d: datatypes.Db, id: u64, key: str, value: str) needs { std.sys.Fs } fails { space.Broken, datatypes.Refused } {
+    let _ = type_of(mut d, id, "node")?
+    let _ = d.hset(node_name(id).view_of(), [pair(key, value)])?
+}
+
+/// Deletes a node with its edges, and says how many edges. One from a node to itself counts twice.
+pub fn Graph.delete_node(g: Graph, mut d: datatypes.Db, id: u64) -> u64 needs { std.sys.Fs } fails { space.Broken, datatypes.Refused } {
+    let kind = type_of(mut d, id, "node")?
+    let edges = d.smembers(b("G:out:$id").view_of())?
+    edges.append_move(d.smembers(b("G:in:$id").view_of())?)
+    for e in edges { if id_of(e) is .Some(i) { g.delete_edge(mut d, i)? } }
+    let _ = d.srem(b("G:ntype:$kind").view_of(), [b("$id")])?
+    for name in [node_name(id), b("G:out:$id"), b("G:in:$id")] { let _ = d.del(name.view_of())? }
+    edges.len()
+}
+
+pub fn Graph.purge_nodes(g: Graph, mut d: datatypes.Db, kind: str, key: str, value: str) -> u64 needs { std.sys.Fs } fails { space.Broken, datatypes.Refused } {
+    let ids = g.find_nodes(mut d, kind, .Some(Filter.Same { key: key.clone(), value: value.clone() }), 0)?
+    for id in ids { let _ = g.delete_node(mut d, id)? }
+    ids.len()
+}
+
+/// The nodes of a type that pass the filter; at most `limit`, 0: all.
+pub fn Graph.find_nodes(g: Graph, mut d: datatypes.Db, kind: str, filter: Option<Filter>, limit: u64) -> Vec<u64> needs { std.sys.Fs } fails { space.Broken, datatypes.Refused } {
+    let found: Vec<u64> = []
+    for m in d.smembers(b("G:ntype:$kind").view_of())? {
+        let Some(id) = id_of(m) else { continue }
+        if filter is .Some(f) { if !f.fits(d.hget(node_name(id).view_of(), b(f.key()).view_of())?) { continue } }
+        found.push(id)
+        if limit > 0 && found.len() >= limit { break }
+    }
+    found
+}
+
+pub fn Graph.count_nodes(g: Graph, mut d: datatypes.Db, kind: Option<str>) -> u64 needs { std.sys.Fs } fails { space.Broken, datatypes.Refused } {
+    if kind is .Some(t) { d.scard(b("G:ntype:$t").view_of())? } else { count_ids(d, b"G:n:")? }
+}
+
+priv fn count_ids(d: datatypes.Db, prefix: [u8]) -> u64 needs { std.sys.Fs } fails { space.Broken } {
+    let n: u64 = 0
+    d.each(prefix) { name, family => if family is .Hash && all_digits(name[prefix.len..]) { n += 1 } }?
+    n
+}
+
+priv fn all_digits(s: [u8]) -> bool {
+    for i in 0..s.len { if s[i] < '0' || s[i] > '9' { return false } }
+    s.len > 0
+}
+
+// ---------------------------------------------------------------- edges
+
+/// Adds edges, all or none. Ids come in the order of the list.
+pub fn Graph.add_edges(mut g: Graph, mut d: datatypes.Db, edges: Vec<EdgeSpec>) -> Vec<u64> needs { std.sys.Fs } fails { space.Broken, datatypes.Refused } {
+    if edges.is_empty() { return [] }
+    if g.strict { g.refresh(mut d)? }
+    let types: Map<u64, str> = Map.new()
+    for e in edges {
+        if !types.contains(e.from_node) { types.insert(e.from_node, type_of(mut d, e.from_node, "source node")?) }
+        if !types.contains(e.to_node) { types.insert(e.to_node, type_of(mut d, e.to_node, "target node")?) }
+    }
+    let ids: Vec<u64> = []
+    for e in edges {
+        let out = b("G:out:${e.from_node}:${e.kind}")
+        let in_ = b("G:in:${e.to_node}:${e.kind}")
+        if g.strict {
+            if g.active is .Some(o) {
+                check_edge(o, types.get_cloned(e.from_node) ?? "", e.kind, types.get_cloned(e.to_node) ?? "", d.scard(out.view_of())?, d.scard(in_.view_of())?)?
+            }
+        }
+        let id = d.incr_by(EDGE_COUNTER, 1)?
+        if id < 1 { fail space.Broken { text: "edge id counter is corrupt: allocated a non-positive id" } }
+        let fields: Vec<datatypes.Pair> = [pair("_type", e.kind), pair("_from", "${e.from_node}"), pair("_to", "${e.to_node}"), pair("_created", "${d.time()}")]
+        for p in e.properties { fields.push(pair(p.key, p.value)) }
+        let _ = d.hset(edge_name(id.to_u64()).view_of(), fields)?
+        for set in [b("G:out:${e.from_node}"), b("G:in:${e.to_node}"), out, in_, b("G:etype:${e.kind}")] { let _ = d.sadd(set.view_of(), [b("$id")])? }
+        ids.push(id.to_u64())
+    }
+    ids
+}
+
+pub fn Graph.edge(g: Graph, mut d: datatypes.Db, id: u64) -> Vec<Property> needs { std.sys.Fs } fails { space.Broken, datatypes.Refused } {
+    let all = properties(mut d, edge_name(id))?
+    if all.is_empty() { fail missing("edge", id) }
+    all
+}
+
+pub fn Graph.set_edge(g: Graph, mut d: datatypes.Db, id: u64, key: str, value: str) needs { std.sys.Fs } fails { space.Broken, datatypes.Refused } {
+    if key.starts_with("_") { fail datatypes.refused("property '$key' is reserved: names starting with '_' belong to the engine") }
+    if !(d.hhas(edge_name(id).view_of(), b"_type")?) { fail missing("edge", id) }
+    let _ = d.hset(edge_name(id).view_of(), [pair(key, value)])?
+}
+
+/// Deletes an edge. One that is not there is no fault.
+pub fn Graph.delete_edge(g: Graph, mut d: datatypes.Db, id: u64) needs { std.sys.Fs } fails { space.Broken, datatypes.Refused } {
+    let name = edge_name(id)
+    let ends = d.hmget(name.view_of(), [b("_type"), b("_from"), b("_to")])?
+    if ends[0] is .None { return () }
+    let kind = text(ends[0].clone() ?? [])
+    let from_node = id_of(ends[1].clone() ?? []) ?? 0
+    let to_node = id_of(ends[2].clone() ?? []) ?? 0
+    for set in [b("G:out:$from_node"), b("G:in:$to_node"), b("G:out:$from_node:$kind"), b("G:in:$to_node:$kind"), b("G:etype:$kind")] { let _ = d.srem(set.view_of(), [b("$id")])? }
+    let _ = d.del(name.view_of())?
+}
+
+pub fn Graph.purge_edges(g: Graph, mut d: datatypes.Db, kind: str, key: str, value: str) -> u64 needs { std.sys.Fs } fails { space.Broken, datatypes.Refused } {
+    let ids = g.find_edges(mut d, kind, .None, .None, .Some(Filter.Same { key: key.clone(), value: value.clone() }), 0)?
+    for id in ids { g.delete_edge(mut d, id)? }
+    ids.len()
+}
+
+/// The edges of a type, from a node, to a node, and that pass the filter; at most `limit`, 0: all.
+pub fn Graph.find_edges(g: Graph, mut d: datatypes.Db, kind: str, from_node: Option<u64>, to_node: Option<u64>, filter: Option<Filter>, limit: u64) -> Vec<u64> needs { std.sys.Fs } fails { space.Broken, datatypes.Refused } {
+    let set = if from_node is .Some(n) { b("G:out:$n:$kind") } else if to_node is .Some(n) { b("G:in:$n:$kind") } else { b("G:etype:$kind") }
+    let found: Vec<u64> = []
+    for m in d.smembers(set.view_of())? {
+        let Some(id) = id_of(m) else { continue }
+        let name = edge_name(id)
+        if from_node is .Some(_) && to_node is .Some(to) { if d.hget(name.view_of(), b"_to")? != Option.Some(b("$to")) { continue } }
+        if filter is .Some(f) { if !f.fits(d.hget(name.view_of(), b(f.key()).view_of())?) { continue } }
+        found.push(id)
+        if limit > 0 && found.len() >= limit { break }
+    }
+    found
+}
+
+pub fn Graph.count_edges(g: Graph, mut d: datatypes.Db, kind: Option<str>) -> u64 needs { std.sys.Fs } fails { space.Broken, datatypes.Refused } {
+    if kind is .Some(t) { d.scard(b("G:etype:$t").view_of())? } else { count_ids(d, b"G:e:")? }
+}
+
+// ---------------------------------------------------------------- pages
+
+pub struct Row { pub id: u64, pub properties: Vec<Property> }
+
+/// Nodes by id from `cursor` on, and the cursor of the next page; 0: that was all. At most 10,000, and 1000 for a count of 0.
+pub fn Graph.scan_nodes(g: Graph, mut d: datatypes.Db, cursor: u64, count: u64) -> (Vec<Row>, u64) needs { std.sys.Fs } fails { space.Broken, datatypes.Refused } {
+    scan(mut d, NODE_COUNTER, "G:n:", cursor, count)?
+}
+
+pub fn Graph.scan_edges(g: Graph, mut d: datatypes.Db, cursor: u64, count: u64) -> (Vec<Row>, u64) needs { std.sys.Fs } fails { space.Broken, datatypes.Refused } {
+    scan(mut d, EDGE_COUNTER, "G:e:", cursor, count)?
+}
+
+priv fn scan(mut d: datatypes.Db, counter: [u8], prefix: str, cursor: u64, count: u64) -> (Vec<Row>, u64) needs { std.sys.Fs } fails { space.Broken, datatypes.Refused } {
+    let most: u64 = if count == 0 { 1000 } else if count > 10_000 { 10_000 } else { count }
+    let last = id_of(d.get(counter)? ?? []) ?? 0
+    let page: Vec<Row> = []
+    let id = if cursor == 0 { 1 } else { cursor }
+    while id <= last {
+        if page.len() >= most { return (page, id) }
+        let all = properties(mut d, b("$prefix$id"))?
+        if all.len() > 0 { page.push(Row { id, properties: all }) }
+        id += 1
+    }
+    (page, 0)
+}
+
+// ---------------------------------------------------------------- walks
+
+@derive(Copy, Eq)
+pub enum Direction { Out, In, Both }
+
+/// `out`, `in` or `both`. None: any other word, which finds nothing.
+pub fn direction_of(word: str) -> Option<Direction> { match word { "out" => .Some(.Out), "in" => .Some(.In), "both" => .Some(.Both), _ => .None } }
+
+@derive(Copy)
+priv struct Hop { priv node: u64, priv edge: u64 }
+
+/// Over which edges one can go from a node, and to where.
+priv fn hops(mut d: datatypes.Db, node: u64, way: Option<Direction>, kind: Option<str>) -> Vec<Hop> needs { std.sys.Fs } fails { space.Broken, datatypes.Refused } {
+    let found: Vec<Hop> = []
+    let Some(w) = way else { return found }
+    let tail = if kind is .Some(k) { ":$k" } else { "" }
+    if w != Direction.In { follow(mut d, b("G:out:$node$tail"), b"_to", mut found)? }
+    if w != Direction.Out { follow(mut d, b("G:in:$node$tail"), b"_from", mut found)? }
+    found
+}
+
+priv fn follow(mut d: datatypes.Db, set: Vec<u8>, end: [u8], mut found: Vec<Hop>) needs { std.sys.Fs } fails { space.Broken, datatypes.Refused } {
+    for m in d.smembers(set.view_of())? {
+        let Some(edge) = id_of(m) else { continue }
+        let Some(far) = d.hget(edge_name(edge).view_of(), end)? else { continue }
+        if id_of(far) is .Some(node) { found.push(Hop { node, edge }) }
+    }
+}
+
+pub fn Graph.neighbors(g: Graph, mut d: datatypes.Db, node: u64, way: Option<Direction>, kind: Option<str>, limit: u64) -> Vec<u64> needs { std.sys.Fs } fails { space.Broken, datatypes.Refused } {
+    let _ = type_of(mut d, node, "node")?
+    let seen: Set<u64> = Set.new()
+    let found: Vec<u64> = []
+    for h in hops(mut d, node, way, kind)? { if seen.insert(h.node) { found.push(h.node) } }
+    if limit > 0 { found.truncate(limit) }
+    found
+}
+
+/// A node that was reached: after how many steps, and over which edge.
+@derive(Copy)
+pub struct Step { pub node: u64, pub depth: u32, pub edge: u64 }
+
+/// All that can be reached in at most `depth` steps, the nearest first, with the node itself.
+pub fn Graph.traverse(g: Graph, mut d: datatypes.Db, node: u64, way: Option<Direction>, kind: Option<str>, depth: u32, limit: u64) -> Vec<Step> needs { std.sys.Fs } fails { space.Broken, datatypes.Refused } {
+    let _ = type_of(mut d, node, "node")?
+    let seen: Set<u64> = Set.new()
+    let _ = seen.insert(node)
+    let steps: Vec<Step> = [Step { node, depth: 0, edge: 0 }]
+    let i: u64 = 0
+    while i < steps.len() && (limit == 0 || steps.len() < limit) {
+        let here = steps[i]
+        i += 1
+        if here.depth >= depth { continue }
+        for h in hops(mut d, here.node, way, kind)? {
+            if limit > 0 && steps.len() >= limit { break }
+            if seen.insert(h.node) { steps.push(Step { node: h.node, depth: here.depth + 1, edge: h.edge }) }
+        }
+    }
+    steps
+}
+
+pub struct Path { pub nodes: Vec<u64>, pub edges: Vec<u64> }
+
+/// The shortest way along the edges, of at most `depth` steps.
+pub fn Graph.path(g: Graph, mut d: datatypes.Db, from_node: u64, to_node: u64, kind: Option<str>, depth: u32) -> Path needs { std.sys.Fs } fails { space.Broken, datatypes.Refused } {
+    let _ = type_of(mut d, from_node, "node")?
+    let _ = type_of(mut d, to_node, "node")?
+    // Each node that was reached, with the place in this list that it was reached from.
+    let steps: Vec<Step> = [Step { node: from_node, depth: 0, edge: 0 }]
+    let back: Vec<u64> = [0]
+    let seen: Set<u64> = Set.new()
+    let _ = seen.insert(from_node)
+    let end: Option<u64> = if from_node == to_node { .Some(0) } else { .None }
+    let i: u64 = 0
+    while end is .None && i < steps.len() {
+        let here = steps[i]
+        if here.depth < depth {
+            for h in hops(mut d, here.node, .Some(.Out), kind)? {
+                if !seen.insert(h.node) { continue }
+                steps.push(Step { node: h.node, depth: here.depth + 1, edge: h.edge })
+                back.push(i)
+                if h.node == to_node { end = .Some(steps.len() - 1); break }
+            }
+        }
+        i += 1
+    }
+    let Some(at) = end else { fail datatypes.refused("no path from node $from_node to node $to_node") }
+    let p = Path { nodes: [steps[at].node], edges: [] }
+    while at != 0 {
+        p.edges.push(steps[at].edge)
+        at = back[at]
+        p.nodes.push(steps[at].node)
+    }
+    p.nodes.reverse()
+    p.edges.reverse()
+    p
+}
+
+// ---------------------------------------------------------------- the whole
+
+pub struct Stats {
+    pub nodes: u64,
+    pub edges: u64,
+    pub ontology: str,
+    pub concepts: Vec<str>,
+    pub edge_types: Vec<str>,
+    pub node_types_used: Vec<str>,
+    pub edge_types_used: Vec<str>,
+}
+
+pub fn Graph.stats(mut g: Graph, mut d: datatypes.Db) -> Stats needs { std.sys.Fs } fails { space.Broken, datatypes.Refused } {
+    g.refresh(mut d)?
+    let s = Stats { nodes: count_ids(d, b"G:n:")?, edges: count_ids(d, b"G:e:")?, ontology: "", concepts: [], edge_types: [], node_types_used: used(d, b"G:ntype:")?, edge_types_used: used(d, b"G:etype:")? }
+    if g.active is .Some(o) { s.ontology = o.metadata.name.clone(); s.concepts = concept_ids(o); s.edge_types = edge_ids(o) }
+    s
+}
+
+priv fn used(d: datatypes.Db, prefix: [u8]) -> Vec<str> needs { std.sys.Fs } fails { space.Broken } {
+    let types: Vec<str> = []
+    d.each(prefix) { name, _ => types.push(std.bytes.to_str(name[prefix.len..]) ?? "") }?
+    types.sort()
+    types
+}
+
+/// Throws the whole graph away, with its ontologies.
+pub fn Graph.clear(mut g: Graph, mut d: datatypes.Db) needs { std.sys.Fs } fails { space.Broken, datatypes.Refused } {
+    let all: Vec<Vec<u8>> = []
+    d.each(b"G:") { name, _ => all.push(name.to_vec()) }?
+    for name in all { let _ = d.del(name.view_of())? }
+    g.active = .None
+    g.active_name = ""
+}
+
+// ---------------------------------------------------------------- ontologies
+
+/// Keeps an ontology under the name that it has in itself.
+pub fn Graph.load_ontology(g: Graph, mut d: datatypes.Db, json: str) -> str needs { std.sys.Fs } fails { space.Broken, datatypes.Refused } {
+    let name = read_ontology(json)?.metadata.name
+    let _ = d.hset(b("G:ontology:$name").view_of(), [pair("data", json)])?
+    let _ = d.sadd(ONTOLOGIES, [b(name)])?
+    name
+}
+
+/// Keeps one of those that come with the program.
+pub fn Graph.load_default(g: Graph, mut d: datatypes.Db, name: str) -> str needs { std.sys.Fs } fails { space.Broken, datatypes.Refused } {
+    let low = name.lower()
+    let Some(json) = default_ontology(low) else { fail datatypes.refused("unknown default ontology '$low'. Available: $DEFAULTS") }
+    let _ = g.load_ontology(mut d, json)?
+    low
+}
+
+/// From now on new nodes and edges have to obey this one.
+pub fn Graph.use_ontology(mut g: Graph, mut d: datatypes.Db, name: str) needs { std.sys.Fs } fails { space.Broken, datatypes.Refused } {
+    let Some(json) = d.hget(b("G:ontology:$name").view_of(), b"data")? else { fail datatypes.refused("ontology '$name' not found") }
+    let o = read_ontology(text(json))?
+    let _ = d.set(ACTIVE, b(name).view_of(), .Never, .All)?
+    g.active = .Some(o)
+    g.active_name = name.clone()
+}
+
+/// An ontology as JSON; the one in use for an empty name.
+pub fn Graph.ontology(g: Graph, mut d: datatypes.Db, name: str) -> str needs { std.sys.Fs } fails { space.Broken, datatypes.Refused } {
+    let wanted = name.clone()
+    if name == "" {
+        let Some(active) = d.get(ACTIVE)? else { fail datatypes.refused("no active ontology set") }
+        wanted = text(active)
+    }
+    let Some(json) = d.hget(b("G:ontology:$wanted").view_of(), b"data")? else { fail datatypes.refused("ontology '$wanted' not found") }
+    text(json)
+}
+
+pub fn Graph.ontologies(g: Graph, mut d: datatypes.Db) -> Vec<str> needs { std.sys.Fs } fails { space.Broken, datatypes.Refused } { [text(n) for n in d.smembers(ONTOLOGIES)?] }
+
+/// The name of the one in use, or nothing.
+pub fn Graph.active(g: Graph, mut d: datatypes.Db) -> str needs { std.sys.Fs } fails { space.Broken, datatypes.Refused } { text(d.get(ACTIVE)? ?? []) }
+
+pub fn Graph.delete_ontology(mut g: Graph, mut d: datatypes.Db, name: str) needs { std.sys.Fs } fails { space.Broken, datatypes.Refused } {
+    let _ = d.srem(ONTOLOGIES, [b(name)])?
+    let _ = d.del(b("G:ontology:$name").view_of())?
+    if d.get(ACTIVE)? == Option.Some(b(name)) {
+        let _ = d.del(ACTIVE)?
+        g.active = .None
+        g.active_name = ""
+    }
+}

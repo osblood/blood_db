@@ -1,0 +1,94 @@
+# hero_db.kvs — RPCs (/api/kvs/rpc on rpc.sock)
+
+service HeroDbKvsService {
+  version:     "0.6.0"
+  description: "hero_db KVS domain — database lifecycle and Redis key/value, hash, list, set, and stream operations"
+
+  # ── database lifecycle ──────────────────────────────────────────────────────
+  database_create(req: DatabaseCreateReq)       -> u32                # returns db index
+  database_list()                               -> DatabaseListResult # all databases with number, name and status, plus the current one
+  database_info(db: DbIndex)                        -> DatabaseInfoResult # status of one database by number
+  database_delete(db: DbIndex)                      -> OkResult           # db 0 protected
+
+  # ── server info & db management ─────────────────────────────────────────────
+  redis_exec(req: RedisExecReq)                 -> ExecResult         # deprecated, use command_exec: run one raw Redis command string (e.g. "SET k v") on a database; reply as JSON plus display text; Redis errors set error=true; needs db admin for a command whose own method needs it (FLUSHDB, GRAPH.CLEAR, VECTOR.DROP, ...)
+  command_exec(req: CommandExecReq)             -> CommandExecResult  # run one command given as its arguments, binary safe; the reply is encoded (hero_db_types::reply); needs db admin for a command whose own method needs it (FLUSHDB, GRAPH.CLEAR, VECTOR.DROP, ...)
+  redis_info()                                  -> ServerInfo         # server health and the admin database's (db 0) key/memory summary; current_db is always 0
+
+  # ── keys & strings ──────────────────────────────────────────────────────────
+  redis_keys(req: RedisKeysReq)                 -> KeysResult         # keys matching a glob pattern; O(n) over the whole db, prefer redis_scan on big databases
+  redis_get(req: RedisKeyReq)                   -> GetResult          # read a string key; empty value with key_type "none" if the key is missing
+  redis_set(req: RedisSetReq)                   -> OkResult           # set a string key, overwriting any value; no TTL (use redis_expire)
+  redis_del(req: RedisKeyReq)                   -> i64                # deleted count
+  redis_exists(req: RedisKeyReq)                -> bool               # true if the key exists
+  redis_exists_many(req: RedisMGetReq)          -> [bool]             # whether each key exists, in the order asked; a failed read is an error, not false
+  redis_expire(req: RedisExpireReq)             -> bool               # true if TTL set
+  redis_ttl(req: RedisKeyReq)                   -> i64                # s; -1=no TTL; -2=absent
+  redis_key_type(req: RedisKeyReq)              -> KeyType            # Redis type of a key (string, list, set, hash, zset, stream) or none
+  redis_incr(req: RedisKeyReq)                  -> i64                # add 1 to an integer string key (created as 0 if missing); returns new value
+  redis_decr(req: RedisKeyReq)                  -> i64                # subtract 1 from an integer string key; returns new value
+  redis_incrby(req: RedisIncrByReq)             -> i64                # add a signed amount to an integer string key; returns new value
+  redis_decrby(req: RedisDecrByReq)             -> i64                # subtract an amount from an integer string key; returns new value
+  redis_append(req: RedisSetReq)                -> i64                # new byte len
+  redis_strlen(req: RedisKeyReq)                -> i64                # length of a string value in bytes; 0 if missing
+  redis_getrange(req: RedisGetRangeReq)         -> str                # substring of a string value by inclusive byte range
+  redis_setnx(req: RedisSetReq)                 -> bool               # true if written
+  redis_mset(req: RedisMSetReq)                 -> OkResult           # set many string keys at once from a flat key,value list
+  redis_mget(req: RedisMGetReq)                 -> MultiValuesResult  # read many string keys at once; JSON array with null for missing
+  redis_scan(req: RedisScanReq)                 -> ScanResult         # iterate keys incrementally with a cursor, safe on large databases
+  redis_ping(req: RedisPingReq)                 -> str                # health check of the key-value store; echoes the message or PONG
+
+  # ── hashes ──────────────────────────────────────────────────────────────────
+  redis_hset(req: RedisHSetReq)                 -> i64                # new fields created
+  redis_hget(req: RedisHFieldReq)               -> str                # read one hash field; empty string if absent
+  redis_hgetall(req: RedisKeyReq)               -> HashAllResult      # all fields and values of a hash
+  redis_hdel(req: RedisHFieldReq)               -> i64                # deleted count
+  redis_hmset(req: RedisHMSetReq)               -> OkResult           # set several hash fields from a flat field,value list
+  redis_hmget(req: RedisHMGetReq)               -> MultiValuesResult  # read several hash fields; JSON array with null for missing
+  redis_hexists(req: RedisHFieldReq)            -> bool               # true if the hash has the field
+  redis_hlen(req: RedisKeyReq)                  -> i64                # number of fields in a hash
+  redis_hkeys(req: RedisKeyReq)                 -> HashKeysResult     # field names of a hash
+  redis_hvals(req: RedisKeyReq)                 -> ValuesResult       # values of a hash
+  redis_hincrby(req: RedisHIncrByReq)           -> i64                # add a signed integer to a hash field; returns new value
+
+  # ── lists ───────────────────────────────────────────────────────────────────
+  redis_lpush(req: RedisListPushReq)            -> i64                # new list len
+  redis_rpush(req: RedisListPushReq)            -> i64                # new list len
+  redis_lpop(req: RedisKeyReq)                  -> str                # remove and return the head of a list; empty string if the list is empty
+  redis_rpop(req: RedisKeyReq)                  -> str                # remove and return the tail of a list; empty string if the list is empty
+  redis_lrange(req: RedisLRangeReq)             -> ValuesResult       # list elements by inclusive index range; 0 -1 returns the whole list
+  redis_llen(req: RedisKeyReq)                  -> i64                # number of elements in a list
+  redis_lindex(req: RedisLIndexReq)             -> str                # element at an index; empty string if out of range
+  redis_lset(req: RedisLSetReq)                 -> OkResult           # overwrite the element at an index; errors if out of range
+  redis_lrem(req: RedisLRemReq)                 -> i64                # removed count
+
+  # ── sets ────────────────────────────────────────────────────────────────────
+  redis_sadd(req: RedisSetMemberReq)            -> i64                # added count
+  redis_srem(req: RedisSetMemberReq)            -> i64                # removed count
+  redis_smembers(req: RedisKeyReq)              -> MembersResult      # all members of a set
+  redis_scard(req: RedisKeyReq)                 -> i64                # number of members in a set
+  redis_sismember(req: RedisSetMemberReq)       -> bool               # true if the value is in the set
+  redis_spop(req: RedisKeyReq)                  -> str                # remove and return a random set member; empty string if the set is empty
+  redis_sunion(req: RedisSetCombineReq)         -> MembersResult      # union of several sets
+  redis_sinter(req: RedisSetCombineReq)         -> MembersResult      # intersection of several sets
+  redis_sdiff(req: RedisSetCombineReq)          -> MembersResult      # members of the first set not in the others
+
+  # ── sorted sets ─────────────────────────────────────────────────────────────
+  redis_zadd(req: RedisZAddReq)                 -> i64                # newly added count
+  redis_zcard(req: RedisKeyReq)                 -> i64                # number of members in a sorted set
+  redis_zrange(req: RedisZRangeReq)             -> [ZMember]          # lowest score first
+  redis_zrem(req: RedisZRemReq)                 -> i64                # removed count
+  redis_zscore(req: RedisZMemberReq)            -> ZScore             # score of one sorted-set member
+
+  # ── database-level ──────────────────────────────────────────────────────────
+  redis_dbsize(req: RedisDbReq)                 -> i64                # number of keys in a database; 0 for a database that does not exist
+  redis_flushdb(req: RedisDbReq)                -> OkResult           # empties db; needs db admin
+
+  # ── stream ──────────────────────────────────────────────────────────────────
+  stream_add(req: StreamAddReq)                 -> str                # returns entry id
+  stream_range(req: StreamRangeReq)             -> StreamRangeResult  # stream entries between two ids in order (default whole stream)
+  stream_len(req: RedisKeyReq)                  -> i64                # number of entries in a stream
+  stream_trim(req: StreamTrimReq)               -> i64                # removed count
+  stream_info(req: RedisKeyReq)                 -> StreamInfoResult   # stream metadata (length, first/last id, groups) as JSON
+  stream_delete(req: StreamDeleteReq)           -> i64                # removed count
+}

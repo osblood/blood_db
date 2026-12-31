@@ -1,0 +1,83 @@
+# Server Health, Ping & Memory Telemetry (DB-SYS-S01):
+# Displays daemon health, version, uptime, open databases, live PING probe,
+# memory breakdown (`server_memory` + `StackedBar`), and sectioned `server_info`.
+
+view sys_health "Server Health"
+
+import "widgets/frame"
+
+use hero_db.system
+use hero_db.kvs
+
+state db: int = 0 route
+state info_sec: string = "server"
+state ping_msg: string = "PING"
+state last_pong: string = ""
+
+query health = hero_db.system.server_health()
+    refresh every 10s
+query dbs = hero_db.kvs.database_list()
+    refresh every 15s
+query rinfo = hero_db.kvs.redis_info()
+    refresh every 15s
+query mem = hero_db.system.server_memory(req={db=db, subcommand="STATS"})
+    refresh every 20s
+query sinfo = hero_db.system.server_info(req={db=db, section=info_sec})
+    refresh every 20s
+
+fn fmt_bytes(b: int) -> string = b >= 1073741824 ? string(b / 1073741824) + "." + string((b % 1073741824) / 107374182) + " GB" : b >= 1048576 ? string(b / 1048576) + "." + string((b % 1048576) / 104858) + " MB" : b >= 1024 ? string(b / 1024) + " KB" : string(b) + " B"
+
+let used_b = health.?value.?used_memory_bytes.orValue(0)
+let used_mb = used_b / 1048576
+let open_dbs = health.?value.?open_databases.orValue(0)
+let up_secs = health.?value.?uptime_secs.orValue(0)
+let status_str = string(health.?value.?status.orValue("ok"))
+
+action probe_ping() = call hero_db.system.server_ping(req={message=ping_msg.trim() == "" ? "PING" : ping_msg.trim()})
+    on ok
+        set last_pong = result
+        toast ok ("Server replied: " + result)
+    on err: toast error ("server_ping: " + err.message)
+
+DbFrame active="sys_health" db=db crumbs=[{label="Databases", to="main"}, {label="Server Health & Telemetry", to=""}]
+    on switch_db: set db = to_db
+    PageHead "Server Info, Health & Memory" sub=("Live telemetry for hero_db daemon · status: " + status_str)
+        Row gap=2 align=center
+            Button "Refresh Telemetry" icon="refresh"
+                on click
+                    reload health
+                    reload rinfo
+                    reload mem
+                    reload sinfo
+            Button "Storage & Compaction →"
+                on click: browse (db > 0 ? "sys_storage?db=" + string(db) : "sys_storage")
+
+    if dbs.?value.hasValue() && !dbs.?value.?databases.orValue([]).exists(d, d.number != 0)
+        Text "No application databases yet." tone=mut size=14
+    Dashboard columns=4
+        StatCard label="Daemon Status" value=status_str.upperAscii() hint=("version v" + health.?value.?version.orValue("0.6.0")) tone=(status_str == "ok" ? "success" : "danger") word=status_str loading=(health.loading && !health.?value.hasValue())
+        StatCard label="RSS / Used Memory" value=fmt_bytes(used_b) hint=rinfo.?value.?stats.?memory.orValue("resident set") tone="info"
+        StatCard label="Open Databases" value=string(open_dbs) hint="active of 1,000 slots" tone="info"
+        StatCard label="Server Uptime" value=(string(up_secs / 3600) + "h " + string((up_secs % 3600) / 60) + "m") hint=(string(up_secs) + " seconds") tone="success"
+
+    Grid columns=2 min=320 gap=4
+        Card title="Memory Allocation & Footprint"
+            Column gap=3
+                StackedBar [{label="Used RSS (MB)", n=(used_mb > 0 ? used_mb : 1), tone="info"}, {label="Headroom to 1 GB", n=math.greatest(0, 1024 - used_mb), tone="neutral"}]
+                KeyValue [["Daemon Version", health.?value.?version.orValue("—")], ["Memory String", rinfo.?value.?stats.?memory.orValue("—")], ["DB Size Metric", rinfo.?value.?stats.?db_size.orValue("—")], ["MEMORY STATS", mem.?value.orValue("[]")]]
+
+        Card title="Live Liveness Probe (server_ping)"
+            Column gap=3
+                Note "Send an echo payload over JSON-RPC to verify end-to-end hero_router → hero_db connectivity."
+                Row gap=2 align=end wrap=true
+                    Field "Ping message"
+                        TextInput value<=>ping_msg placeholder="PING" mono=true
+                    Button "Send PING" tone=primary icon="play" disabled=probe_ping.running
+                        on click: probe_ping()
+                if last_pong != ""
+                    Alert ("Reply: " + last_pong) title="Pong Received" tone="success"
+
+    Card title="Server INFO Sections (server_info)"
+        Column gap=3
+            Segmented ["server", "memory", "stats", "keyspace", "persistence", "all"] labels=["Server", "Memory", "Stats", "Keyspace", "Persistence", "All Sections"] value<=>info_sec
+            TermOutput sinfo.?value.orValue("Loading INFO section…")

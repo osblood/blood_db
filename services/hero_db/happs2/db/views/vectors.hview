@@ -1,0 +1,113 @@
+# HNSW Vector Collections & Indexes (DB-VEC-S01):
+# Lists HNSW vector collections (name, dimensions, distance metric, stored size),
+# creates new HNSW indexes, rebuilds graphs, and drops indexes with confirmation.
+
+view vectors "Vector Indexes"
+
+import "widgets/frame"
+
+use hero_db.vectordb
+
+state db: int = 0 route
+state find_q: string = ""
+state show_create: bool = false
+state new_name: string = ""
+state new_dims: int = 128
+state new_metric: string = "cosine"
+state new_efc: int = 200
+state new_efs: int = 64
+state drop_target: string = ""
+
+query vlist = hero_db.vectordb.vector_list(req={db=db})
+    refresh every 20s
+
+let rows = vlist.?value.?details.orValue([])
+let total_vecs = math.sum(rows.map(r, r.size))
+
+action create_idx() = call hero_db.vectordb.vector_create(req={db=db, name=new_name.trim(), dimensions=new_dims, metric=(new_metric == "euclidean" ? "euclidean" : new_metric == "manhattan" ? "manhattan" : "cosine"), ef_construction=new_efc, ef_search=new_efs})
+    on ok
+        set show_create = false
+        reload vlist
+        toast ok ("Created HNSW index '" + new_name.trim() + "' (" + string(new_dims) + "d · " + new_metric + ")")
+        set new_name = ""
+    on err: toast error ("vector_create: " + err.message)
+
+action build_idx(n: string) = call hero_db.vectordb.vector_build(req={db=db, name=n})
+    on ok
+        reload vlist
+        toast ok ("Built HNSW graph for '" + n + "'")
+    on err: toast error ("vector_build: " + err.message)
+
+action drop_idx() = call hero_db.vectordb.vector_drop(req={db=db, name=drop_target})
+    on ok
+        toast ok ("Dropped vector index '" + drop_target + "'")
+        set drop_target = ""
+        reload vlist
+    on err: toast error ("vector_drop: " + err.message)
+
+DbFrame active="vectors" db=db crumbs=[{label="Databases", to="main"}, {label="Vector Indexes", to=""}]
+    on switch_db: set db = to_db
+    PageHead "Vector Collections (HNSW)" sub=("Approximate nearest-neighbor HNSW indexes in db " + string(db))
+        Row gap=2 align=center wrap=true
+            Button "Refresh" icon="refresh"
+                on click: reload vlist
+            Button "Similarity Search" icon="search"
+                on click: browse (db > 0 ? "vector_search?db=" + string(db) : "vector_search")
+            Button "Create Index" tone=primary icon="plus"
+                on click: set show_create = true
+
+    Dashboard columns=3
+        StatCard label="HNSW Collections" value=string(size(rows)) hint=("in db " + string(db)) tone="info" word="indexes"
+        StatCard label="Total Stored Vectors" value=string(total_vecs) hint="across all indexes in DB" tone="info" word="vectors"
+        StatCard label="Metrics In Use" value=string(size(rows.map(r, string(r.metric)).distinct())) hint=(rows.map(r, string(r.metric)).distinct().join(", ")) tone="success"
+
+    Card title=("Vector Indexes in db " + string(db) + " · " + string(size(rows)))
+        if vlist.loading && size(rows) == 0
+            Skeleton rows=4
+        elif size(rows) == 0
+            EmptyState "No HNSW vector collections in this database. Click '+ Create Index' to allocate one." icon="grid"
+        else
+            Table rows as row key=row.name search=true find<=>find_q placeholder="Filter indexes by name or metric…" page_size=25
+                Col "Collection Name"
+                    Text row.name weight=bold mono=true
+                Col "Dimensions" width="120px"
+                    Pill (string(row.dimensions) + "d") tone="accent"
+                Col "Distance Metric" width="150px"
+                    Pill string(row.metric) tone="info"
+                Col "Vectors" width="120px"
+                    Text string(row.size) mono=true weight=bold
+                Col "Actions" width="360px" sort=false
+                    Row gap=1 justify=end
+                        Button "Data & CRUD" size=sm
+                            on click: browse ("vector_data?name=" + row.name + (db > 0 ? "&db=" + string(db) : ""))
+                        Button "Search" size=sm
+                            on click: browse ("vector_search?name=" + row.name + (db > 0 ? "&db=" + string(db) : ""))
+                        Button "Build" size=sm disabled=build_idx.running
+                            on click: build_idx(n=row.name)
+                        Button "Drop" size=sm tone=danger icon="trash"
+                            on click: set drop_target = row.name
+
+    Modal ("Create HNSW Vector Index in db " + string(db)) open=show_create width=480
+        on close: set show_create = false
+        Column gap=3
+            Field "Collection / Index Name" error=(new_name.trim() == "" ? "Index name is required." : "")
+                TextInput value<=>new_name placeholder="e.g. my_embeddings" mono=true
+            Row gap=2
+                Field "Dimensions (D)" error=(new_dims < 1 || new_dims > 8192 ? "1..8192" : "")
+                    NumberInput value<=>new_dims min=1 max=8192 step=1 width="140px"
+                Field "Distance Metric"
+                    Select ["cosine", "euclidean", "manhattan"] value<=>new_metric width="180px"
+            Row gap=2
+                Field "ef_construction"
+                    NumberInput value<=>new_efc min=8 max=2000 step=16 width="150px"
+                Field "ef_search (default)"
+                    NumberInput value<=>new_efs min=8 max=2000 step=8 width="150px"
+        slot actions
+            Button "Cancel"
+                on click: set show_create = false
+            Button "Create HNSW Index" tone=primary disabled=(new_name.trim() == "" || new_dims < 1 || create_idx.running)
+                on click: create_idx()
+
+    Confirm ("Drop HNSW index '" + drop_target + "'?") open=(drop_target != "") effect=("Permanently deletes collection '" + drop_target + "' and all vectors stored inside it in db " + string(db) + ".") object=[["Database", "db " + string(db)], ["Index", drop_target]] verb="Drop Index" tone="danger" type=drop_target
+        on cancel: set drop_target = ""
+        on confirm: drop_idx()

@@ -1,0 +1,44 @@
+# hero_db.system — method inputs (db? defaults to current session db)
+
+# ── perf ──────────────────────────────────────────────────────────────────────
+# input of perf_batch_db and perf_batch_latency
+PerfBatchDbReq = {
+  commands: [str] # RESP commands
+  db:       DbIndex
+}
+
+# input of perf_batch_native
+PerfBatchNativeReq = {
+  count:      u32  # ops/phase; 0=100, max 100k
+  batch_size: u32  # ops/MSET|MGET; 0=100, 10..5000
+  db?:        u32  # ?=db 0 (writes perf:str:* keys)
+}
+
+# ── server ────────────────────────────────────────────────────────────────────
+# optional database selector for server commands
+ServerDbReq = {
+  db?: u32 # ?=current
+}
+
+# input of server_memory
+ServerMemoryReq = {
+  subcommand: str  # USAGE | STATS | DOCTOR | ...
+  db?:        u32  # ?=current
+}
+
+# input of server_ping
+ServerPingReq = {
+  message: str # ""="PONG"
+}
+
+# input of server_info
+ServerInfoReq = {
+  section: str  # ""=all
+  db?:     u32  # ?=current
+}
+
+# input of server_config_set
+ServerConfigSetReq = {
+  key:   str
+  value: str
+}

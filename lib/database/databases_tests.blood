@@ -1,0 +1,88 @@
+namespace database
+
+priv fn told(a: Databases, db: u64, line: str, now: u64) -> str needs { std.sys.Fs, std.tasks.Tasks } {
+    reply.display(a.run(db, [std.bytes.of_str(w) for w in line.split(" ")], now))
+}
+
+priv fn fresh() -> Databases { Databases.new("/d", space.Options {}, "1.2.3", 42, 7, 1000) }
+
+test "a database opens when it is asked for, closes when idle, and is there again" {
+    provide { std.sys.MemFs, std.tasks.PoolTasks } {
+        let a = fresh()
+        defer Databases.close_quiet(move a)
+        assert a.numbers() == [0]
+        assert told(a, 3, "SET k v", 1000) == "OK"
+        assert told(a, 0, "SET k zero", 1000) == "OK"
+        assert a.open_ones() == [0, 3]
+        assert a.numbers() == [0, 3]
+        assert a.close_idle(1000) == 0
+        assert a.close_idle(1001) == 1
+        assert a.open_ones() == [0]
+        assert a.numbers() == [0, 3]
+        assert told(a, 3, "GET k", 2000) == "\"v\""
+        assert a.create(.None, 2000)? == 1
+        assert a.create(.None, 2000)? == 2
+        assert a.create(.None, 2000)? == 4
+        a.delete(3)?
+        assert a.numbers() == [0, 1, 2, 4]
+        assert told(a, 3, "GET k", 2000) == "(nil)"
+        let r: Option<()> = try a.delete(0)
+        assert r is .None
+        assert told(a, 1000, "GET k", 2000) == "(error) ERR DB index is out of range"
+        assert a.broken() is .None
+    }
+}
+
+test "what was written is there for the next one" {
+    provide { std.sys.MemFs, std.tasks.PoolTasks } {
+        let a = fresh()
+        let _ = told(a, 0, "SET k zero", 1)
+        a.close()?
+        let b = fresh()
+        assert told(b, 0, "GET k", 3000) == "\"zero\""
+        b.close()?
+    }
+}
+
+test "the commands about the service" {
+    provide { std.sys.MemFs, std.tasks.PoolTasks } {
+        let a = fresh()
+        defer Databases.close_quiet(move a)
+        assert reply.display(a.run(0, [], 1)) == "(error) ERR empty command"
+        assert reply.display(a.run(0, [[255u8]], 1)) == "(error) ERR invalid command"
+        assert told(a, 0, "PING", 1) == "PONG"
+        assert told(a, 0, "ping hi", 1) == "\"hi\""
+        assert told(a, 0, "ECHO", 1) == "(error) ERR wrong number of arguments for 'ECHO' command"
+        assert told(a, 0, "SELECT x", 1) == "(error) ERR invalid DB index"
+        assert told(a, 0, "SELECT 1000", 1) == "(error) ERR DB index is out of range"
+        assert told(a, 0, "SELECT 999", 1) == "OK"
+        assert told(a, 0, "CONFIG GET databases", 1) == "1) \"databases\"\n2) \"1000\""
+        assert told(a, 0, "CONFIG SET a b", 1) == "(error) ERR $CONFIG_SET_REFUSED"
+        assert a.open_ones() == []
+        assert told(a, 0, "nothing x", 1) == "(error) ERR unknown command 'NOTHING'"
+        assert told(a, 0, "MEMORY BLA", 1) == "(error) ERR unknown MEMORY subcommand"
+        assert told(a, 0, "INFO stats", 1).contains("total_commands_processed:")
+        assert told(a, 2, "INFO", 1).contains("hero_db_version:1.2.3\r\n")
+        assert !a.wants_stop()
+        assert told(a, 0, "SHUTDOWN", 1) == "OK"
+        assert a.wants_stop()
+    }
+}
+
+test "two hundred tasks open, use and close databases at the same time" {
+    provide { std.sys.MemFs, std.tasks.PoolTasks } {
+        let a = fresh()
+        defer Databases.close_quiet(move a)
+        many(a)?
+        for i in 1..5u64 { assert told(a, i, "GET n", 5000) == "\"50\"" }
+    }
+}
+
+priv fn many(a: Databases) needs { std.sys.Fs, std.tasks.Tasks } fails { std.tasks.Cancelled } {
+    let _ = std.tasks.par_map<u64, u64>([i for i in 0..200u64].view_of(), { i =>
+        let _ = told(a, i % 4 + 1, "INCR n", 2000)
+        let _ = a.close_idle(9000)
+        if i % 10 == 0 { a.delete(9) catch { _ => () } } else { let _ = told(a, 9, "SET a b", 2000) }
+        i
+    })
+}

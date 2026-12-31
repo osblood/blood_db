@@ -1,0 +1,12 @@
+/// One database of the service: keys, a graph and vectors, each command as one transaction.
+Package {
+    name: "database"
+    deps: [
+        Dep { name: "commands", source: .Path { path: "../commands" }, caps: [.Fs] },
+        Dep { name: "datatypes", source: .Path { path: "../datatypes" }, caps: [.Fs] },
+        Dep { name: "graph_store", source: .Path { path: "../graph_store" }, caps: [.Fs] },
+        Dep { name: "vectors", source: .Path { path: "../vectors" }, caps: [.Fs] },
+        Dep { name: "reply", source: .Path { path: "../reply" } },
+        Dep { name: "space", source: .Path { path: "../space" }, caps: [.Fs] },
+    ]
+}

@@ -1,0 +1,337 @@
+namespace datatypes
+
+priv const NOW: u64 = 1_800_000_000_000
+
+priv fn b(s: str) -> Vec<u8> { std.bytes.of_str(s) }
+priv fn all(items: Vec<str>) -> Vec<Vec<u8>> { [b(i) for i in items] }
+priv fn texts(items: Vec<Vec<u8>>) -> str {
+    let out: Vec<str> = [std.bytes.to_str(i.view_of()) ?? "?" for i in items]
+    std.text.join(out, " ")
+}
+priv fn fresh() -> Db needs { std.sys.Fs } fails { space.Broken } {
+    let d = Db.new(space.Space.open("/db", space.Options {})?, 7)
+    d.begin(NOW)
+    d
+}
+priv fn shut(move d: Db) needs { std.sys.Fs } { space.Space.close_quiet(Db.into_space(move d)) }
+priv fn scores(items: Vec<Scored>) -> str {
+    let out: Vec<str> = ["${std.bytes.to_str(i.member.view_of()) ?? "?"}:${numbers.float_text(i.score)}" for i in items]
+    std.text.join(out, " ")
+}
+
+test "numbers as Rust writes them" {
+    let given: Vec<f64> = [1.0, 0.1, 1e21, 1e-7, 123456789012345680.0, -2.5, 1e19, 123456.789, 0.000123, -1.5e-9, 0.0, 1.25e3]
+    let made: Vec<str> = [numbers.float_text(x) for x in given]
+    assert made == ["1", "0.1", "1000000000000000000000", "0.0000001", "123456789012345680", "-2.5", "10000000000000000000", "123456.789", "0.000123", "-0.0000000015", "0", "1250"]
+    assert numbers.float_text(std.f64.INFINITY) == "inf"
+}
+
+test "scores sort as numbers" {
+    let given: Vec<f64> = [std.f64.NEG_INFINITY, -1e300, -2.0, -1.0, -1e-300, 0.0, 1e-300, 1.0, 2.0, 1e300, std.f64.INFINITY]
+    for i in 1..given.len() { assert sortable(given[i - 1]) < sortable(given[i]) }
+    for x in given { assert from_sortable(sortable(x)) == x }
+}
+
+test "patterns" {
+    let yes: Vec<(str, str)> = [("*", ""), ("a*c", "abbc"), ("a?c", "aéc"), ("[a-c]x", "bx"), ("[^a-c]x", "dx"), ("[!a]x", "bx"), ("\\*", "*"), ("[", "["), ("[abc", "[abc"),
+        ("[c-a]", "b"), ("user:*:name", "user:12:name"), ("*a*b", "xaxbxb"), ("a**", "a"), ("[é]", "é")]
+    for (p, t) in yes { assert glob_match(b(p).view_of(), b(t).view_of()) }
+    let no: Vec<(str, str)> = [("", "a"), ("a?c", "ac"), ("[a-c]x", "dx"), ("[^a-c]x", "ax"), ("\\*", "a"), ("a*c", "abcd"), ("a", "")]
+    for (p, t) in no { assert !glob_match(b(p).view_of(), b(t).view_of()) }
+}
+
+test "strings" {
+    provide { std.sys.MemFs } {
+        let d = fresh()?
+        defer shut(move d)
+        assert d.set(b"a", b"1", .Never, .All)?
+        assert !(d.set(b"a", b"2", .Never, .New)?)
+        assert !(d.set(b"z", b"2", .Never, .There)?)
+        assert d.incr_by(b"a", 41)? == 42
+        assert d.append(b"a", b"x")? == 3
+        assert try { let _ = d.incr_by(b"a", 1)?; false } catch { _ => true }
+        assert d.set_range(b"r", 3, b"ab")? == 5
+        assert d.get(b"r")? == Option.Some([0, 0, 0, 'a', 'b'])
+        let _ = d.set(b"s", b"Hello World", .Never, .All)?
+        assert d.get_range(b"s", 0, 4)? == b("Hello")
+        assert d.get_range(b"s", -5, -1)? == b("World")
+        assert d.get_range(b"s", 5, 2)? == []
+        assert d.incr_by_float(b"f", 10.5)? == "10.5"
+        assert d.incr_by_float(b"f", 0.1)? == "10.6"
+        assert d.get_set(b"s", b"new")? == Option.Some(b("Hello World"))
+        assert d.size()? == 4
+        d.commit()?
+        assert d.size()? == 4
+    }
+}
+
+test "a long string has its own row, and leaves none behind" {
+    provide { std.sys.MemFs } {
+        let d = fresh()?
+        defer shut(move d)
+        let long: Vec<u8> = Vec.filled<u8>(100_000, 'x')
+        let _ = d.set(b"k", long.view_of(), .Never, .All)?
+        d.commit()?
+        assert d.get(b"k")? == Option.Some(long)
+        let _ = d.set(b"k", b"short", .Never, .All)?
+        assert d.get(b"k")? == Option.Some(b("short"))
+        assert d.del(b"k")?
+        d.commit()?
+        let rows: u64 = 0
+        d.space.range(b"", b"") { _, _ => rows += 1; true }?
+        assert rows == 0
+    }
+}
+
+test "the end of a string" {
+    provide { std.sys.MemFs } {
+        let d = fresh()?
+        defer shut(move d)
+        let _ = d.set(b"k", b"v", .At { ms: NOW + 1000 }, .All)?
+        let _ = d.set(b"stay", b"v", .Never, .All)?
+        assert d.ends_at(b"k")? == (NOW + 1000).to_i64()
+        assert d.ends_at(b"stay")? == -1
+        assert d.ends_at(b"none")? == -2
+        // A change keeps the end, a new value takes it away.
+        let _ = d.append(b"k", b"w")?
+        assert d.ends_at(b"k")? == (NOW + 1000).to_i64()
+        d.commit()?
+        assert d.size()? == 2
+        d.begin(NOW + 999)
+        assert d.exists(b"k")?
+        d.begin(NOW + 1000)
+        assert d.get(b"k")? is .None
+        assert d.size()? == 1
+        d.commit()?
+        let _ = d.set(b"p", b"v", .At { ms: NOW + 5000 }, .All)?
+        assert d.persist(b"p")?
+        assert !(d.persist(b"p")?)
+        assert d.expire_at(b"p", 5)?
+        assert !(d.exists(b"p")?)
+        let _ = d.push(b"l", all(["x"]), true)?
+        assert !(d.expire_at(b"l", (NOW + 90000).to_i64())?)
+        assert d.ends_at(b"l")? == -2
+        d.commit()?
+        let rows: u64 = 0
+        d.space.prefix(b"T") { _, _ => rows += 1; true }?
+        assert rows == 0
+    }
+}
+
+test "one name holds one family" {
+    provide { std.sys.MemFs } {
+        let d = fresh()?
+        defer shut(move d)
+        let _ = d.push(b"l", all(["x"]), true)?
+        assert try { let _ = d.get(b"l")?; false } catch { _ => true }
+        assert try { let _ = d.sadd(b"l", all(["m"]))?; false } catch { _ => true }
+        assert try { let _ = d.zcard(b"l")?; false } catch { _ => true }
+        assert d.hdel(b"l", all(["m"]))? == 0
+        assert d.get_if_string(b"l")? is .None
+        assert d.set(b"l", b"now a string", .Never, .All)?
+        assert d.family(b"l")? is .Some(.String)
+        assert d.size()? == 1
+        assert d.del(b"l")?
+        assert d.size()? == 0
+    }
+}
+
+test "names that begin alike do not mix" {
+    provide { std.sys.MemFs } {
+        let d = fresh()?
+        defer shut(move d)
+        let _ = d.hset(b"a", [Pair { field: b("bc"), value: b("1") }])?
+        let _ = d.hset(b"ab", [Pair { field: b("c"), value: b("2") }])?
+        assert d.hgetall(b"a")?.len() == 1
+        assert d.del(b"a")?
+        assert d.hget(b"ab", b"c")? == Option.Some(b("2"))
+    }
+}
+
+test "hashes" {
+    provide { std.sys.MemFs } {
+        let d = fresh()?
+        defer shut(move d)
+        assert d.hset(b"h", [Pair { field: b("b"), value: b("2") }, Pair { field: b("a"), value: b("1") }, Pair { field: b("b"), value: b("3") }])? == 2
+        assert texts(d.hkeys(b"h")?) == "a b"
+        assert d.hget(b"h", b"b")? == Option.Some(b("3"))
+        assert !(d.hset_new(b"h", b"a", b"9")?)
+        assert d.hincr_by(b"h", b"a", 5)? == 6
+        assert d.hincr_by_float(b"h", b"a", 0.5)? == "6.5"
+        assert try { let _ = d.hincr_by(b"h", b"a", 5)?; false } catch { _ => true }
+        assert d.hlen(b"h")? == 2
+        assert d.hdel(b"h", all(["a", "b", "c"]))? == 2
+        assert !(d.exists(b"h")?)
+    }
+}
+
+test "lists" {
+    provide { std.sys.MemFs } {
+        let d = fresh()?
+        defer shut(move d)
+        assert d.push(b"l", all(["b", "a"]), true)? == 2
+        assert d.push(b"l", all(["c", "a", "d", "a"]), false)? == 6
+        assert texts(d.lrange(b"l", 0, -1)?) == "a b c a d a"
+        assert texts(d.lrange(b"l", -2, 100)?) == "d a"
+        assert d.lpos(b"l", b"a", 1, 0)? == [0, 3, 5]
+        assert d.lpos(b"l", b"a", -1, 2)? == [5, 3]
+        assert d.lpos(b"l", b"a", 2, 1)? == [3]
+        assert d.lrem(b"l", -1, b"a")? == 1
+        assert texts(d.lrange(b"l", 0, -1)?) == "a b c a d"
+        assert d.lrem(b"l", 0, b"a")? == 2
+        assert d.linsert(b"l", true, b"c", b"X")? == 4
+        assert d.linsert(b"l", false, b"d", b"Y")? == 5
+        assert d.linsert(b"l", false, b"none", b"Y")? == -1
+        assert texts(d.lrange(b"l", 0, -1)?) == "b X c d Y"
+        d.lset(b"l", -1, b"Z")?
+        assert try { let _ = d.lset(b"l", 9, b"Z")?; false } catch { _ => true }
+        assert d.lindex(b"l", 4)? == Option.Some(b("Z"))
+        d.ltrim(b"l", 1, -2)?
+        assert texts(d.lrange(b"l", 0, -1)?) == "X c d"
+        assert d.rpoplpush(b"l", b"l")? == Option.Some(b("d"))
+        assert texts(d.lrange(b"l", 0, -1)?) == "d X c"
+        assert texts(d.pop(b"l", 9, false)? ?? []) == "c X d"
+        assert !(d.exists(b"l")?)
+        assert d.pop(b"l", 1, true)? is .None
+    }
+}
+
+test "sets" {
+    provide { std.sys.MemFs } {
+        let d = fresh()?
+        defer shut(move d)
+        assert d.sadd(b"a", all(["1", "2", "3", "2"]))? == 3
+        assert d.sadd(b"b", all(["2", "3", "4"]))? == 3
+        assert texts(d.combine(.Inter, all(["a", "b"]), 0)?) == "2 3"
+        assert texts(d.combine(.Union, all(["a", "b"]), 0)?) == "1 2 3 4"
+        assert texts(d.combine(.Diff, all(["a", "b"]), 0)?) == "1"
+        assert d.combine(.Inter, all(["a", "none"]), 0)?.is_empty()
+        assert d.combine_into(.Inter, b"a", all(["a", "b"]))? == 2
+        assert texts(d.smembers(b"a")?) == "2 3"
+        assert d.smove(b"a", b"b", b"2")?
+        assert !(d.smove(b"a", b"b", b"2")?)
+        assert d.scard(b"b")? == 3
+        assert d.random(b"b", .Set, 2)?.len() == 2
+        assert d.random(b"b", .Set, -7)?.len() == 7
+        assert d.random(b"b", .Set, 9)?.len() == 3
+        assert d.spop(b"b", 2)?.len() == 2
+        assert d.spop(b"b", 2)?.len() == 1
+        assert !(d.exists(b"b")?)
+    }
+}
+
+test "sorted sets" {
+    provide { std.sys.MemFs } {
+        let d = fresh()?
+        defer shut(move d)
+        let e: Vec<Scored> = [Scored { member: b("b"), score: 2.0 }, Scored { member: b("a"), score: 2.0 }, Scored { member: b("c"), score: -1.5 }, Scored { member: b("i"), score: std.f64.INFINITY }]
+        assert d.zadd(b"z", e, ZaddFlags {})?.added == 4
+        assert scores(d.zrange(b"z", 0, -1, false)?) == "c:-1.5 a:2 b:2 i:inf"
+        assert scores(d.zrange(b"z", 0, 1, true)?) == "i:inf b:2"
+        assert d.zrank(b"z", b"b", false)? is .Some(2)
+        assert d.zrank(b"z", b"b", true)? is .Some(1)
+        let up = d.zadd(b"z", [Scored { member: b("a"), score: 3.0 }], ZaddFlags { incr: true })?
+        assert up.score == Option.Some(5.0)
+        assert d.zadd(b"z", [Scored { member: b("a"), score: 1.0 }], ZaddFlags { gt: true })?.changed == 0
+        assert d.zadd(b"z", [Scored { member: b("new"), score: 1.0 }], ZaddFlags { xx: true })?.added == 0
+        let low = bound_of("2") ?? Bound { score: -99.0, outside: false }
+        let past = bound_of("(2") ?? Bound { score: -99.0, outside: false }
+        let top = bound_of("inf") ?? Bound { score: -99.0, outside: false }
+        assert d.zcount(b"z", low, top)? == 3
+        assert d.zcount(b"z", past, top)? == 2
+        assert d.zcount(b"z", low, past)? == 0
+        assert scores(d.zrange_by_score(b"z", low, top, 1, 1)?) == "a:5"
+        assert d.zrem(b"z", all(["a", "b", "c", "i", "x"]))? == 4
+        assert !(d.exists(b"z")?)
+        let rows: u64 = 0
+        d.space.range(b"", b"") { _, _ => rows += 1; true }?
+        assert rows == 0
+    }
+}
+
+test "SCAN gives every name once, in parts" {
+    provide { std.sys.MemFs } {
+        let d = fresh()?
+        defer shut(move d)
+        for i: u64 in 0..500 { let _ = d.set(b("k$i").view_of(), b"v", .Never, .All)? }
+        let _ = d.sadd(b"other", all(["x"]))?
+        d.commit()?
+        let seen: Set<Vec<u8>> = Set.new()
+        let total: u64 = 0
+        let cursor: u64 = 0
+        loop {
+            let (next, part) = d.scan(cursor, 7, .Some(b("k*")), .None)?
+            assert part.len() <= 7
+            total += part.len()
+            for p in part { let _ = seen.insert(p.clone()) }
+            cursor = next
+            if cursor == 0 { break }
+        }
+        assert total == 500 && seen.len() == 500
+        assert d.scan(0, 1000, .None, .Some("set"))?.1.len() == 1
+        assert d.keys(.Some(b("k1?")))?.len() == 10
+    }
+}
+
+test "a rollback leaves the count of names right" {
+    provide { std.sys.MemFs } {
+        let d = fresh()?
+        defer shut(move d)
+        let _ = d.set(b"a", b"1", .Never, .All)?
+        d.commit()?
+        assert d.size()? == 1
+        d.begin(NOW)
+        let _ = d.set(b"b", b"1", .Never, .All)?
+        assert d.size()? == 2
+        d.rollback()
+        assert d.size()? == 1
+    }
+}
+
+test "streams" {
+    provide { std.sys.MemFs } {
+        let d = fresh()?
+        defer shut(move d)
+        let f: Vec<Pair> = [Pair { field: b("a"), value: b("1") }]
+        assert d.xadd(b"s", "*", f, .Nothing)?.text() == "$NOW-0"
+        assert d.xadd(b"s", "*", f, .Nothing)?.text() == "$NOW-1"
+        assert try { let _ = d.xadd(b"s", "5-1", f, .Nothing)?; false } catch { _ => true }
+        assert try { let _ = d.xadd(b"new", "0-0", f, .Nothing)?; false } catch { _ => true }
+        d.rollback()
+        for i: u64 in 1..6 { assert d.xadd(b"s", "$i-*", f, .Nothing)?.text() == "$i-0" }
+        assert d.xlen(b"s")? == 5
+        assert d.xrange(b"s", StreamId { ms: 2, seq: 0 }, StreamId { ms: 4, seq: 0 }, .None, false)?.len() == 3
+        let back = d.xrange(b"s", StreamId.first(), StreamId.last(), .Some(2), true)?
+        assert back[0].id.ms == 5 && back.len() == 2 && back[0].fields[0].value == b("1")
+        assert d.xread(b"s", StreamId { ms: 3, seq: 0 }, .None)?.len() == 2
+        assert d.xread(b"s", StreamId.last(), .None)?.is_empty()
+
+        d.xgroup_create(b"s", b"g", "0", false)?
+        assert try { let _ = d.xgroup_create(b"s", b"g", "0", false)?; false } catch { _ => true }
+        assert try { let _ = d.xgroup_create(b"none", b"g", "0", false)?; false } catch { _ => true }
+        assert d.xreadgroup(b"s", b"g", b"one", .None, .Some(2), false)?.len() == 2
+        assert d.xreadgroup(b"s", b"g", b"two", .None, .None, false)?.len() == 3
+        assert d.xreadgroup(b"s", b"g", b"two", .None, .None, false)?.is_empty()
+        assert d.xreadgroup(b"s", b"g", b"one", .Some(StreamId.first()), .None, false)?.len() == 2
+        assert d.xack(b"s", b"g", [StreamId { ms: 1, seq: 0 }, StreamId { ms: 9, seq: 0 }])? == 1
+        let left = d.xpending(b"s", b"g", StreamId.first(), StreamId.last(), 100, .None)?
+        assert left.len() == 4 && left[0].id.ms == 2 && left[0].consumer == b("one")
+        assert d.xpending(b"s", b"g", StreamId.first(), StreamId.last(), 100, .Some(b"two"))?.len() == 3
+        let groups = d.xinfo_groups(b"s")?
+        assert groups.len() == 1 && groups[0].consumers == 2 && groups[0].pending == 4 && groups[0].read == 5
+        assert d.xinfo_consumers(b"s", b"g")?[1].pending == 3
+
+        assert d.xtrim(b"s", .ToLength { n: 4 })? == 1
+        assert d.xdel(b"s", [StreamId { ms: 5, seq: 0 }, StreamId { ms: 2, seq: 0 }])? == 2
+        let info = d.xinfo(b"s")?
+        assert info.meta.length == 2 && info.meta.first.ms == 3 && info.meta.deleted.ms == 5 && info.meta.last.ms == 5
+        assert info.last is .Some(e) && e.id.ms == 4
+        assert d.xtrim(b"s", .Before { id: StreamId { ms: 4, seq: 0 } })? == 1
+        assert d.xgroup_destroy(b"s", b"g")?
+        assert d.xinfo_groups(b"s")?.is_empty()
+        assert d.del(b"s")?
+        let rows: u64 = 0
+        d.space.range(b"", b"") { _, _ => rows += 1; true }?
+        assert rows == 0
+    }
+}

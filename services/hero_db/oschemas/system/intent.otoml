@@ -1,0 +1,183 @@
+O:
+format  = "hero.intent/1"
+level   = "domain"
+module  = "hero_db"
+domain  = "system"
+summary = "hero_db SYSTEM domain — server administration and performance benchmarks"
+source_hash = "sha256:43a65ebd5f1e63836bc5d042b5bcb0364615cf50a7f44cdd624b73766ae2409a"
+
+purposes = [
+  "Time a batch of Redis commands on the hero_db server",
+  "Shut down the hero_db server gracefully",
+  "Compact the server's database to reduce fragmentation after bulk deletes",
+  "Set a configuration parameter on the server",
+  "Our server is slow on SET commands; run a latency benchmark on it",
+  "Check memory usage details on the hero_db server",
+  "Find the version of hero_db running on this server",
+  "The hero_db server is running out of memory",
+  "Benchmark the server's latency on a batch to find out why it's slow",
+  "I can't connect to the server anymore",
+  "Server's disk is full; compact the database to free space",
+  "Wipe the server's database to start fresh for testing",
+  "Tune the hero_db server for better performance",
+  "Help me understand the server status",
+  "Benchmark the hero_db server with MSET and MGET",
+  "I need to see the server's replication details to diagnose lag",
+  "Measure the throughput of the server's database 5 under load",
+  "Set the timeout to 30 seconds in the config",
+  "Check the health status of the hero_db server before deployment",
+  "Capture the server's native benchmark output for performance comparison",
+]
+
+[[method]]
+name    = "perf_batch"
+summary = "Against db 0"
+purposes = [
+  "Execute a batch of Redis commands on database 0 and return the total time",
+  "How long does it take to run a given set of Redis commands on the default database?",
+  "My batch of Redis commands is running slowly",
+  "I need to measure the execution time of multiple Redis commands together",
+  "Compare the execution time of two batches of Redis commands on hero_db",
+]
+
+[[method]]
+name    = "perf_batch_db"
+summary = "Run a list of Redis commands on one database and time them"
+purposes = [
+  "Run a batch of Redis commands on database 3 and measure the total time",
+  "Can you time a set of commands on a specific database?",
+  "The performance on database 7 is terrible",
+  "I want to benchmark command execution time on a non-default database",
+  "Benchmark GET and SET commands on database 15",
+]
+
+[[method]]
+name    = "perf_batch_latency"
+summary = "Per-cmd us"
+purposes = [
+  "Measure the latency of each command in a batch on a specific database",
+  "How many microseconds does each Redis command take?",
+  "One command in my batch is much slower than the others",
+  "I need per-command latency for a set of Redis commands",
+  "Find out which Redis command in a set is slowest on hero_db",
+]
+
+[[method]]
+name    = "perf_batch_native"
+summary = "Mset/mget benchmark"
+purposes = [
+  "Run the built-in MSET/MGET performance benchmark",
+  "What is the throughput of MSET and MGET on this server?",
+  "Verify the MSET and MGET throughput on hero_db after a server update",
+  "Establish a performance baseline for MSET and MGET on hero_db",
+  "I want to benchmark hero_db's bulk write and read performance with specific parameters",
+]
+
+[[method]]
+name    = "server_compact"
+summary = "Summary msg"
+purposes = [
+  "Compact the current database to reclaim storage space",
+  "Is there a way to defragment the database?",
+  "The database file is too large on disk",
+  "I want to reduce the size of the database on disk",
+  "Run compaction on database 0",
+]
+
+[[method]]
+name    = "server_shutdown"
+summary = "Graceful shutdown"
+purposes = [
+  "Take the hero_db server offline gracefully for a hardware upgrade",
+  "How do I stop the database server safely?",
+  "The hero_db server is hung and I need to shut it down safely",
+  "I want to perform a controlled shutdown of the server",
+  "Execute a graceful shutdown of the server",
+]
+
+[[method]]
+name    = "server_memory"
+summary = "JSON"
+purposes = [
+  "Get the memory DOCTOR analysis on hero_db to identify leaks",
+  "Monitor the hero_db server's memory consumption over time",
+  "Inspect the server's internal allocation sizes using the USAGE subcommand",
+  "Run the server's STATS subcommand to see per-component resource usage",
+  "Run the DOCTOR subcommand on database 3 to detect leaks",
+]
+
+[[method]]
+name    = "server_health"
+summary = "Liveness: status, version, uptime, open databases, memory"
+purposes = [
+  "Generate a health report for the hero_db server to include in the incident review",
+  "Why is the server health check showing as degraded?",
+  "Verify the server's status after restart to confirm it's operational",
+  "Get the server's liveness status to confirm it's responding",
+]
+
+[[method]]
+name    = "server_ping"
+summary = "Ping the server"
+purposes = [
+  "Ping the server to verify connectivity",
+  "Can the server hear a test message?",
+  "The hero_db server is not replying to ping requests",
+  "I need to test if the server is reachable",
+  "Test connectivity to hero_db by sending a custom ping message",
+]
+
+[[method]]
+name    = "server_dbsize"
+summary = "Number of keys in a database"
+purposes = [
+  "Count the keys in the current database",
+  "How many keys are stored in database 5?",
+  "I need to monitor the key count growth in hero_db database 2",
+  "Check the number of keys in database 1 to see growth",
+  "Get key count for database 0",
+]
+
+[[method]]
+name    = "server_flushdb"
+summary = "Empties db"
+purposes = [
+  "Flush all keys from the current database",
+  "How can I delete all data in a database?",
+  "The database is full of test data that needs to be removed",
+  "I need to clear a database completely",
+  "Empty database 2 by flushing it",
+]
+
+[[method]]
+name    = "server_info"
+summary = "Redis INFO text"
+purposes = [
+  "Show the server information section on replication",
+  "What is the current replication status?",
+  "The server info report shows an error in the persistence section",
+  "I need the full server info output for debugging",
+  "Get info section 'memory' from the server",
+]
+
+[[method]]
+name    = "server_config_get"
+summary = "JSON"
+purposes = [
+  "Retrieve the server configuration value for a given pattern",
+  "What is the current value of the timeout setting?",
+  "Retrieve the maxclients setting from the server to confirm it was applied",
+  "Get all server config parameters matching 'repl*' for replication settings",
+  "Get config matching pattern 'timeout*'",
+]
+
+[[method]]
+name    = "server_config_set"
+summary = "Change one configuration parameter at runtime"
+purposes = [
+  "Set the configuration parameter maxclients to 1000",
+  "How do I change the server configuration at runtime?",
+  "Change the hero_db timeout setting and confirm it was applied",
+  "I want to update a configuration parameter without restart",
+  "Set the hero_db slowlog-log-slower-than value to 10000 microseconds",
+]

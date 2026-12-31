@@ -1,0 +1,149 @@
+namespace commands
+
+priv const LONGEST_STRING: u64 = 536_870_912
+
+/// So long from now, for SET and its kind: a time that is over is refused.
+priv fn lifetime(d: datatypes.Db, command: str, args: Vec<Vec<u8>>, i: u64, unit_ms: i64) -> datatypes.Until fails { datatypes.Refused } {
+    let n = int(args, i)?
+    if n <= 0 { fail datatypes.bad_time(command) }
+    datatypes.Until.At { ms: d.after(command, n, unit_ms)?.to_u64() }
+}
+
+priv fn strings(mut d: datatypes.Db, name: str, args: Vec<Vec<u8>>) -> Option<reply.Reply> needs { std.sys.Fs } fails { space.Broken, datatypes.Refused } {
+    let n = args.len()
+    let r = match name {
+        "GET" => {
+            if n < 1 { fail wrong(name) }
+            reply.maybe(d.get(args[0].view_of())?)
+        },
+        "SET" => {
+            if n < 2 { fail wrong(name) }
+            set(mut d, args)?
+        },
+        "MGET" => {
+            if n < 1 { fail wrong(name) }
+            let items: Vec<reply.Reply> = []
+            for k in args { items.push(reply.maybe(d.get_if_string(k.view_of())?)) }
+            reply.Reply.Array { items }
+        },
+        "MSET" => {
+            if n < 2 || n % 2 != 0 { fail wrong(name) }
+            for i in 0..n / 2 { let _ = d.set(args[i * 2].view_of(), args[i * 2 + 1].view_of(), .Never, .All)? }
+            reply.ok()
+        },
+        "INCR" | "DECR" => {
+            if n < 1 { fail wrong(name) }
+            reply.Reply.Int { n: d.incr_by(args[0].view_of(), if name == "INCR" { 1 } else { -1 })? }
+        },
+        "INCRBY" => {
+            if n < 2 { fail wrong(name) }
+            reply.Reply.Int { n: d.incr_by(args[0].view_of(), int(args, 1)?)? }
+        },
+        "DECRBY" => {
+            if n < 2 { fail wrong(name) }
+            let said = int(args, 1)?
+            let by = 0i64.checked_sub(said) catch { _ => fail bad("ERR decrement would overflow") }
+            reply.Reply.Int { n: d.incr_by(args[0].view_of(), by)? }
+        },
+        "INCRBYFLOAT" => {
+            if n < 2 { fail wrong(name) }
+            let Some(by) = numbers.float_of(args[1].view_of()) else { fail bad("ERR value is not a valid float") }
+            reply.text(d.incr_by_float(args[0].view_of(), by)?)
+        },
+        "APPEND" => {
+            if n < 2 { fail wrong(name) }
+            reply.int(d.append(args[0].view_of(), args[1].view_of())?)
+        },
+        "STRLEN" => {
+            if n < 1 { fail wrong(name) }
+            reply.int(d.str_len(args[0].view_of())?)
+        },
+        "SETRANGE" => {
+            if n < 3 { fail wrong(name) }
+            let at = int(args, 1)?
+            if at < 0 { fail bad("ERR offset is out of range") }
+            if at.to_u64() > LONGEST_STRING || at.to_u64() + args[2].len() > LONGEST_STRING { fail bad("ERR string exceeds maximum allowed size (proto-max-bulk-len)") }
+            reply.int(d.set_range(args[0].view_of(), at.to_u64(), args[2].view_of())?)
+        },
+        "GETRANGE" => {
+            if n < 3 { fail wrong(name) }
+            reply.bulk(d.get_range(args[0].view_of(), int(args, 1)?, int(args, 2)?)?)
+        },
+        "SETNX" => {
+            if n < 2 { fail wrong(name) }
+            reply.flag(d.set(args[0].view_of(), args[1].view_of(), .Never, .New)?)
+        },
+        "SETEX" | "PSETEX" => {
+            if n < 3 { fail wrong(name) }
+            let until = lifetime(d, name.lower(), args, 1, if name == "SETEX" { 1000 } else { 1 })?
+            let _ = d.set(args[0].view_of(), args[2].view_of(), until, .All)?
+            reply.ok()
+        },
+        "GETSET" => {
+            if n < 2 { fail wrong(name) }
+            reply.maybe(d.get_set(args[0].view_of(), args[1].view_of())?)
+        },
+        "GETDEL" => {
+            if n < 1 { fail wrong(name) }
+            let was = d.get(args[0].view_of())?
+            if was is .Some(_) { let _ = d.del(args[0].view_of())? }
+            reply.maybe(was)
+        },
+        "GETEX" => {
+            if n < 1 { fail wrong(name) }
+            get_ex(mut d, args)?
+        },
+        _ => return .None,
+    }
+    .Some(r)
+}
+
+priv fn set(mut d: datatypes.Db, args: Vec<Vec<u8>>) -> reply.Reply needs { std.sys.Fs } fails { space.Broken, datatypes.Refused } {
+    let until = datatypes.Until.Never
+    let only = datatypes.Only.All
+    let unit: i64 = 0
+    let i: u64 = 2
+    while i < args.len() {
+        match upper(args, i) {
+            "EX" | "PX" => {
+                let this: i64 = if upper(args, i) == "EX" { 1000 } else { 1 }
+                if (unit != 0 && unit != this) || i + 1 >= args.len() { fail bad(SYNTAX) }
+                unit = this
+                until = lifetime(d, "set", args, i + 1, this)?
+                i += 2
+            },
+            "NX" => { if only is .There { fail bad(SYNTAX) }; only = datatypes.Only.New; i += 1 },
+            "XX" => { if only is .New { fail bad(SYNTAX) }; only = datatypes.Only.There; i += 1 },
+            _ => fail bad(SYNTAX),
+        }
+    }
+    if d.set(args[0].view_of(), args[1].view_of(), until, only)? { reply.ok() } else { reply.Reply.Null }
+}
+
+priv fn get_ex(mut d: datatypes.Db, args: Vec<Vec<u8>>) -> reply.Reply needs { std.sys.Fs } fails { space.Broken, datatypes.Refused } {
+    let kind = if args.len() > 1 { upper(args, 1) } else { "" }
+    let n: i64 = 0
+    let i: u64 = 1
+    // One kind only. Said more than once, the last counts.
+    while i < args.len() {
+        if upper(args, i) != kind { fail bad(SYNTAX) }
+        match kind {
+            "PERSIST" => i += 1,
+            "EX" | "PX" | "EXAT" | "PXAT" => {
+                if i + 1 >= args.len() { fail bad(SYNTAX) }
+                n = int(args, i + 1)?
+                if n <= 0 { fail bad("ERR invalid expire time in 'getex' command") }
+                i += 2
+            },
+            _ => fail bad(SYNTAX),
+        }
+    }
+    let key = args[0].view_of()
+    let Some(value) = d.get(key)? else { return reply.Reply.Null }
+    match kind {
+        "" => (),
+        "PERSIST" => { let _ = d.persist(key)? },
+        _ => { let _ = d.expire_at(key, end_of(d, if kind == "EX" { "EXPIRE" } else if kind == "PX" { "PEXPIRE" } else if kind == "EXAT" { "EXPIREAT" } else { "PEXPIREAT" }, n)?)? },
+    }
+    reply.bulk(value)
+}

@@ -1,0 +1,61 @@
+# hero_db.vectordb — method inputs (db required)
+
+# input of vector_create; dimensions are fixed at creation
+VectorCreateReq = {
+  name:            str
+  dimensions:      u32            # vector length; every added vector must match
+  metric:          DistanceMetric
+  ef_construction: u32            # 0=default
+  ef_search:       u32            # 0=default
+  db:              DbIndex
+}
+
+# input of vector_add
+VectorAddReq = {
+  name:   str
+  id:     u32
+  vector: [f64]
+  db:     DbIndex
+}
+
+# input of vector_add_multi
+VectorAddMultiReq = {
+  name:  str
+  items: [VectorEntry]
+  db:    DbIndex
+}
+
+# addresses one vector in an index
+VectorIdReq = {
+  name: str
+  id:   u32
+  db:   DbIndex
+}
+
+# input of vector_search
+VectorSearchReq = {
+  name:      str
+  vector:    [f64]
+  k:         u32   # number of neighbours wanted
+  ef_search: u32   # 0=index default
+  db:        DbIndex
+}
+
+# input of vector_search_by_id
+VectorSearchByIdReq = {
+  name: str
+  id:   u32
+  k:    u32
+  db:   DbIndex
+}
+
+# addresses one vector index
+VectorNameReq = {
+  name: str
+  db:   DbIndex
+}
+
+# addresses one database
+VectorDbReq = {
+  db: DbIndex
+}

@@ -1,0 +1,322 @@
+namespace commands
+
+/// Runs lines `command => what a person sees`, one after the other on one database. `;` stands for a new line in the answer,
+/// and `~` at the end of a line for: it begins with this.
+priv fn script(lines: str) -> str needs { std.sys.Fs, std.tasks.Tasks } fails { space.Broken } {
+    let d = datatypes.Db.new(space.Space.open("/db", space.Options {})?, 5)
+    defer space.Space.close_quiet(datatypes.Db.into_space(move d))
+    let v = vectors.Vectors.open(space.Space.open("/vectors", space.Options {})?)?
+    defer vectors.Vectors.close_quiet(move v)
+    let g = graph_store.Graph.new()
+    let faults: Vec<str> = []
+    for line in lines.split("\n") {
+        if !line.contains(" => ") { continue }
+        let parts: Vec<str> = line.trim().split(" => ")
+        let words: Vec<Vec<u8>> = [std.bytes.of_str(w) for w in reply.split(parts[0])]
+        let now: u64 = 1_800_000_000_000
+        let r = run_vector(v, words, now)
+        if r is .None { r = run(mut d, mut g, words, now) }
+        let got = match r { .Some(r) => std.text.join(reply.display(r).split("\n"), "; "), .None => "unknown" }
+        let good = if parts[1].ends_with("~") { got.starts_with(parts[1].split("~")[0]) } else { got == parts[1] }
+        if !good { faults.push("${parts[0]}: $got") }
+    }
+    std.text.join(faults, "\n")
+}
+
+test "strings and names" {
+    provide { std.sys.MemFs, std.tasks.PoolTasks } {
+        assert script("""
+            SET a 1 => OK
+            SET a 2 NX => (nil)
+            SET a 2 XX EX 10 => OK
+            SET a 2 EX 1 PX 5 => (error) ERR syntax error
+            SET a 2 EX 0 => (error) ERR invalid expire time in 'set' command
+            SET a => (error) ERR wrong number of arguments for 'SET' command
+            ttl a => (integer) 10
+            PTTL a => (integer) 10000
+            EXPIRETIME a => (integer) 1800000010
+            INCR a => (integer) 3
+            TTL a => (integer) 10
+            DECRBY a -9223372036854775808 => (error) ERR decrement would overflow
+            INCRBYFLOAT a 0.5 => "3.5"
+            INCR a => (error) ERR value is not an integer or out of range
+            APPEND a x => (integer) 4
+            GETRANGE a 0 -2 => "3.5"
+            SETRANGE a -1 z => (error) ERR offset is out of range
+            GETSET a new => "3.5x"
+            TTL a => (integer) -1
+            GETEX a EX 100 => "new"
+            GETEX a EX 100 PERSIST => (error) ERR syntax error
+            TTL a => (integer) 100
+            MSET a 1 b "two words" => OK
+            MGET a none b => 1) "1"; 2) (nil); 3) "two words"
+            EXISTS a a none => (integer) 2
+            GETDEL b => "two words"
+            GETDEL b => (nil)
+            DBSIZE => (integer) 1
+            TYPE a => string
+            TYPE b => none
+            EXPIRE a -1 => (integer) 1
+            EXISTS a => (integer) 0
+            PSETEX p 1500 v => OK
+            PTTL p => (integer) 1500
+            TTL p => (integer) 1
+            KEYS * => 1) "p"
+            SCAN 0 COUNT 0 => (error) ERR syntax error
+            SCAN x => (error) ERR invalid cursor
+            SCAN 0 TYPE STRING => 1) "0"; 2) 1) "p"
+            NOSUCH => unknown
+        """)? == ""
+    }
+}
+
+test "hashes and lists" {
+    provide { std.sys.MemFs, std.tasks.PoolTasks } {
+        assert script("""
+            HSET h a 1 b 2 => (integer) 2
+            HSET h a 1 b => (error) ERR wrong number of arguments for 'HSET' command
+            HGETALL h => 1) "a"; 2) "1"; 3) "b"; 4) "2"
+            HMGET h b x => 1) "2"; 2) (nil)
+            HVALS h => 1) "1"; 2) "2"
+            HINCRBYFLOAT h a 1.5 => "2.5"
+            HINCRBY h a 1 => (error) ERR hash value is not an integer
+            HSCAN h 0 COUNT 1 => 1) "1"; 2) 1) "a"; 2) "2.5"
+            HSCAN h 1 MATCH * => 1) "0"; 2) 1) "b"; 2) "2"
+            HRANDFIELD none => (nil)
+            HRANDFIELD none 3 => (empty array)
+            GET h => (error) WRONGTYPE Operation against a key holding the wrong kind of value
+            RPUSH l a b c => (integer) 3
+            LPOP l 0 => (empty array)
+            LPOP none => (nil)
+            LPOP none 2 => (empty array)
+            LPOP l -1 => (error) ERR value is out of range, must be positive
+            LPOS l c => (integer) 2
+            LPOS l x => (nil)
+            LPOS l x COUNT 0 => (empty array)
+            LPOS l x RANK 0 => (error) ERR RANK can't be zero. Use 1 to start searching from the first matching element in the head of the list or -1 to start searching from the first matching element in the tail of the list
+            LSET l 9 x => (error) ERR index out of range
+            LSET none 0 x => (error) ERR no such key
+            LINSERT l MIDDLE a b => (error) ERR syntax error
+            LINSERT l AFTER a z => (integer) 4
+            RPOPLPUSH l h => (error) WRONGTYPE Operation against a key holding the wrong kind of value
+            LRANGE l 0 -1 => 1) "a"; 2) "z"; 3) "b"; 4) "c"
+            RPOPLPUSH l l => "c"
+            LINDEX l 0 => "c"
+        """)? == ""
+    }
+}
+
+test "sets and sorted sets" {
+    provide { std.sys.MemFs, std.tasks.PoolTasks } {
+        assert script("""
+            SADD s a b c => (integer) 3
+            SMISMEMBER s a x => 1) (integer) 1; 2) (integer) 0
+            SINTERCARD 0 s => (error) ERR numkeys should be greater than 0
+            SINTERCARD 2 s => (error) ERR Number of keys can't be greater than number of args
+            SINTERCARD 1 s LIMIT 2 => (integer) 2
+            SINTERCARD 1 s LIMIT -2 => (error) ERR LIMIT can't be negative
+            SDIFFSTORE t s none => (integer) 3
+            SMEMBERS t => 1) "a"; 2) "b"; 3) "c"
+            SDIFFSTORE t none s => (integer) 0
+            EXISTS t => (integer) 0
+            SPOP s 1 2 => (error) ERR syntax error
+            SRANDMEMBER s 1000001 => (error) ERR value is out of range
+            ZADD z 1 a 2.5 b => (integer) 2
+            ZADD z CH 1 a 3 b => (integer) 1
+            ZADD z INCR 1 a 3 b => (error) ERR INCR option supports a single increment-element pair
+            ZADD z NX XX 1 a => (error) ERR XX and NX options at the same time are not compatible
+            ZADD z nan a => (error) ERR value is not a valid float
+            ZADD z NX INCR 1 a => (nil)
+            ZINCRBY z 0.5 a => (double) 1.5
+            ZRANGE z 0 -1 WITHSCORES => 1) "a"; 2) (double) 1.5; 3) "b"; 4) (double) 3
+            ZRANGEBYSCORE z (1.5 +inf => 1) "b"
+            ZRANGEBYSCORE z -inf inf LIMIT 1 1 => 1) "b"
+            ZRANGEBYSCORE z -inf inf LIMIT -1 1 => (empty array)
+            ZCOUNT z x 1 => (error) ERR min or max is not a float
+            ZREVRANK z a => (integer) 1
+            ZMSCORE z a x => 1) (double) 1.5; 2) (nil)
+        """)? == ""
+    }
+}
+
+test "stream commands" {
+    provide { std.sys.MemFs, std.tasks.PoolTasks } {
+        assert script("""
+            XADD x 1-1 f v => "1-1"
+            XADD x 1-1 f v => (error) ERR The ID specified in XADD is equal or smaller than the target stream top item
+            XADD x 2 f v g => (error) ERR wrong number of arguments for 'XADD' command
+            XADD x 2-* f w => "2-0"
+            XRANGE x - + => 1) 1) "1-1"; 2) 1) "f"; 2) "v"; 2) 1) "2-0"; 2) 1) "f"; 2) "w"
+            XRANGE x - + COUNT 0 => (empty array)
+            XREAD COUNT 1 STREAMS x 1-1 => 1) 1) "x"; 2) 1) 1) "2-0"; 2) 1) "f"; 2) "w"
+            XREAD STREAMS x $ => (nil)
+            XREAD STREAMS x => (error) ERR Unbalanced XREAD list of streams: for each stream key an ID must be specified
+            XGROUP CREATE none g 0 => (error) ERR ERR The XGROUP subcommand requires the key to exist
+            XGROUP CREATE x g 0 => OK
+            XGROUP CREATE x g 0 => (error) ERR BUSYGROUP Consumer Group name already exists
+            XREADGROUP GROUP g c COUNT 1 STREAMS x > => 1) 1) "x"; 2) 1) 1) "1-1"; 2) 1) "f"; 2) "v"
+            XREADGROUP GROUP nog c STREAMS x > => (error) ERR NOGROUP No such key 'x' or consumer group 'nog' in XREADGROUP
+            XPENDING x g => 1) (integer) 1; 2) "1-1"; 3) "1-1"; 4) 1) 1) "c"; 2) "1"
+            XPENDING x g - + 10 => 1) 1) "1-1"; 2) "c"; 3) (integer) 0; 4) (integer) 1
+            XPENDING x g - => (error) ERR syntax error
+            XACK x g 1-1 => (integer) 1
+            XPENDING x g => 1) (integer) 0; 2) (nil); 3) (nil); 4) (nil)
+            XTRIM x MAXLEN ~ 1 => (integer) 1
+            XTRIM x MINID 1 => (error) ERR unsupported XTRIM strategy
+            XDEL x bad => (error) ERR Invalid stream ID specified as stream command argument: 'bad'
+            XINFO GROUPS x => 1) 1) "name"; 2) "g"; 3) "consumers"; 4) (integer) 1; 5) "pending"; 6) (integer) 0; 7) "last-delivered-id"; 8) "1-1"
+        """)? == ""
+    }
+}
+
+test "a refusal leaves nothing behind" {
+    provide { std.sys.MemFs, std.tasks.PoolTasks } {
+        assert script("""
+            SADD other m => (integer) 1
+            RPUSH l a => (integer) 1
+            RPOPLPUSH l other => (error) WRONGTYPE Operation against a key holding the wrong kind of value
+            LLEN l => (integer) 1
+        """)? == ""
+    }
+}
+
+test "answers survive the wire" {
+    let all: Vec<reply.Reply> = [reply.ok(), reply.error("ERR x"), reply.Reply.Failure { text: "ERR y" }, reply.Reply.Int { n: -5 }, reply.text("t"), .Null, .NullArray, .NullMap, .Double { x: 1.5 }]
+    let r = reply.Reply.Array { items: [reply.Reply.Map { items: [reply.text("k"), reply.Reply.Array { items: all }] }] }
+    let b = reply.encode(r)
+    let Some(back) = reply.decode(b.view_of()) else { assert false; return () }
+    assert reply.display(back) == reply.display(r)
+    assert reply.json(back) == "[[\"k\",[\"OK\",{\"error\":\"ERR x\"},{\"error\":\"ERR y\"},-5,\"t\",null,[],[],1.5]]]"
+    b.push(0)
+    assert reply.decode(b.view_of()) is .None
+}
+
+test "vectors" {
+    provide { std.sys.MemFs, std.tasks.PoolTasks } {
+        assert script("""
+            VECTOR.CREATE => (error) ERR wrong number of arguments for 'VECTOR.CREATE' command. Usage: VECTOR.CREATE index_name dimensions~
+            VECTOR.CREATE i 0 => (error) ERR dimensions must be a positive integer
+            VECTOR.CREATE i 2 METRIC far => (error) ERR invalid distance metric: far
+            VECTOR.CREATE i 2 EF 3 => (error) ERR unknown option 'EF'
+            VECTOR.CREATE i 2 METRIC l2 EF_SEARCH 20 => OK
+            vcreate i 2 => (error) ERR index 'i' already exists
+            VADD i 1 [0,0] => OK
+            VADD i x [0,0] => (error) ERR id must be a non-negative integer
+            VADD i 2 [0] => (error) ERR dimension mismatch: expected 2, got 1
+            VADD i 2 [0 => (error) ERR invalid vector JSON:~
+            VADD no 2 [0,1] => (error) ERR index 'no' not found
+            VGET i 1 => (error) ERR has unbuilt vectors — call vector_build before searching
+            VSEARCH i [0,0] 1 => (error) ERR index 'i' has unbuilt vectors — call vector_build before searching
+            VADDMULTI i "[[2,[1,0.5]], [3, [3,0]]]" => (integer) 2
+            VADDMULTI i [[2]] => (error) ERR invalid items JSON:~
+            VBUILD i => OK
+            VGET i 2 => "[1.0,0.5]"
+            VGET i 9 => (nil)
+            VEXISTS i 3 => (integer) 1
+            VEXISTS i 9 => (integer) 0
+            VLEN i => (integer) 3
+            VSEARCH i [0,0] 2 EF_SEARCH 9 => 1) 1) (integer) 1; 2) "0"; 2) 1) (integer) 2; 2) "1.25"
+            VSEARCH i [0,0] 0 => (error) ERR k must be a positive integer
+            VSEARCHBYID i 3 1 => 1) 1) (integer) 2; 2) "4.25"
+            VSEARCHBYID i 9 1 => (error) ERR item 9 not found
+            VINFO i => 1) "name"; 2) "i"; 3) "dimensions"; 4) (integer) 2; 5) "metric"; 6) "euclidean"; 7) "n_items"; 8) (integer) 3; 9) "needs_build"; 10) (integer) 0; 11) "ef_construction"; 12) (integer) 100; 13) "ef_search"; 14) (integer) 20
+            VDEL i 1 => (integer) 1
+            VDEL i 1 => (integer) 0
+            VLIST => 1) "i"
+            VADDBATCH i abc => (error) ERR binary data too short for header
+            VADDBATCH i => (error) ERR VECTOR.ADDBATCH requires binary data as second argument
+            VCLEAR i => OK
+            VLEN i => (integer) 0
+            VDROP i => (integer) 1
+            VDROP i => (integer) 0
+            VNOTHING i => unknown
+        """)? == ""
+    }
+}
+
+test "a batch of vectors as bytes" {
+    let b: Vec<u8> = [1, 0, 0, 0, 2, 0, 0, 0, 7, 0, 0, 0, 0, 0, 128, 63, 0, 0, 0, 64]
+    let (dims, items) = batch_of(b.view_of())?
+    assert dims == 2
+    assert items[0].id == 7
+    assert items[0].vector == [1.0, 2.0]
+    b.push(0)
+    assert try { let _ = batch_of(b.view_of())?; false } catch { datatypes.Refused { line } => line == "ERR binary data size mismatch: expected 20 bytes, got 21" }
+    assert vector_text([1.0, 0.1, -2.5, 0.0000001]) == "[1.0,0.1,-2.5,1e-7]"
+}
+
+test "a graph" {
+    provide { std.sys.MemFs, std.tasks.PoolTasks } {
+        assert script("""
+            GRAPH.NODE.ADD => (error) ERR GRAPH.NODE.ADD requires <type>
+            GRAPH.NODE.ADD person name ann age 30 => (integer) 1
+            GRAPH.NODE.ADD person PROP name bob age 40 => (integer) 2
+            GRAPH.NODE.ADD_BATCH '[{"node_type":"person","properties":{"name":"cas","age":"50"}},{"node_type":"town"}]' => 1) (integer) 3; 2) (integer) 4
+            GRAPH.NODE.ADD_BATCH [{"x":1}] => (error) ERR invalid JSON node batch:~
+            GRAPH.NODE.GET 1 => 1) "_created"; 2) "1800000000000"; 3) "_type"; 4) "person"; 5) "age"; 6) "30"; 7) "name"; 8) "ann"
+            GRAPH.NODE.GET 99 => (error) ERR~
+            GRAPH.NODE.GET x => (error) ERR invalid node_id
+            GRAPH.NODE.SET 1 age 31 => OK
+            GRAPH.NODE.FIND person PROP age 31 => 1) (integer) 1
+            GRAPH.NODE.FIND person PROP age GT 35 => 1) (integer) 2; 2) (integer) 3
+            GRAPH.NODE.FIND person PROP age BETWEEN 31 40 LIMIT 1 => 1) (integer) 1
+            GRAPH.NODE.FIND person PROP age GT x => (error) ERR PROP GT <value> must be an i32, got 'x'
+            GRAPH.NODE.FIND person PROP age => (error) ERR PROP requires <key> <value>, <key> <OP> <value>, or <key> BETWEEN <lo> <hi>
+            GRAPH.NODE.COUNT => (integer) 4
+            GRAPH.NODE.COUNT person => (integer) 3
+            GRAPH.EDGE.ADD knows 1 2 since 2001 => (integer) 1
+            GRAPH.EDGE.ADD knows 2 3 => (integer) 2
+            GRAPH.EDGE.ADD lives 1 4 => (integer) 3
+            GRAPH.EDGE.ADD knows 1 99 => (error) ERR~
+            GRAPH.EDGE.ADD knows 3 3 => (integer) 4
+            GRAPH.EDGE.GET 1 => 1) "_created"; 2) "1800000000000"; 3) "_from"; 4) "1"; 5) "_to"; 6) "2"; 7) "_type"; 8) "knows"; 9) "since"; 10) "2001"
+            GRAPH.EDGE.SET 1 since 2002 => OK
+            GRAPH.EDGE.SET 1 _to 3 => (error) ERR~
+            GRAPH.EDGE.FIND knows FROM 1 => 1) (integer) 1
+            GRAPH.EDGE.FIND knows TO 3 => 1) (integer) 2; 2) (integer) 4
+            GRAPH.EDGE.COUNT knows => (integer) 3
+            GRAPH.NEIGHBORS 1 OUT => 1) (integer) 2; 2) (integer) 4
+            GRAPH.NEIGHBORS 2 => 1) (integer) 3; 2) (integer) 1
+            GRAPH.NEIGHBORS 1 TYPE lives => 1) (integer) 4
+            GRAPH.TRAVERSE 1 out TYPE knows => 1) 1) (integer) 1; 2) (integer) 0; 3) (integer) 0; 2) 1) (integer) 2; 2) (integer) 1; 3) (integer) 1; 3) 1) (integer) 3; 2) (integer) 2; 3) (integer) 2
+            GRAPH.PATH 1 3 => 1) "nodes"; 2) 1) (integer) 1; 2) (integer) 2; 3) (integer) 3; 3) "edges"; 4) 1) (integer) 1; 2) (integer) 2; 5) "length"; 6) (integer) 2
+            GRAPH.NODE.SCAN COUNT 1 => 1) (integer) 2; 2) 1) 1) (integer) 1; 2) "_created"~
+            GRAPH.NODE.SCAN BAD 1 => (error) ERR GRAPH.NODE.SCAN got unexpected argument 'BAD'
+            GRAPH.NODE.DEL 3 => (integer) 3
+            GRAPH.EDGE.COUNT => (integer) 2
+            GRAPH.NODE.PURGE_BY_PROP person name bob => (integer) 1
+            GRAPH.EDGE.COUNT => (integer) 1
+            GRAPH.ONTOLOGY.LIST => (empty array)
+            GRAPH.ONTOLOGY.STRICT maybe => (error) ERR GRAPH.ONTOLOGY.STRICT requires ON or OFF
+            GRAPH.ONTOLOGY.USE none => (error) ERR~
+            GRAPH.CLEAR => OK
+            GRAPH.NODE.COUNT => (integer) 0
+            GRAPH.NODE.ADD person => (integer) 1
+        """)? == ""
+    }
+}
+
+test "a graph with an ontology" {
+    provide { std.sys.MemFs, std.tasks.PoolTasks } {
+        assert script("""
+            GRAPH.ONTOLOGY.LOAD {} => (error) ERR~
+            GRAPH.ONTOLOGY.LOAD '{"metadata":{"name":"t"},"concepts":[{"id":"person","name":"P","description":""},{"id":"town","name":"T","description":""}],"edges":[{"id":"lives","name":"L","description":""}],"relationships":[{"source_concept":"person","edge":"lives","target_concept":"town","cardinality":"many_to_one"}]}' => OK (loaded 't')
+            GRAPH.ONTOLOGY.LIST => 1) "t"
+            GRAPH.ONTOLOGY.USE t => OK
+            GRAPH.NODE.ADD person => (integer) 1
+            GRAPH.NODE.ADD town => (integer) 2
+            GRAPH.NODE.ADD ship => (error) ERR concept type 'ship' not found in ontology 't'. Valid types: ["person", "town"]
+            GRAPH.EDGE.ADD lives 1 2 => (integer) 1
+            GRAPH.EDGE.ADD lives 1 2 => (error) ERR cardinality violation:~
+            GRAPH.EDGE.ADD lives 2 1 => (error) ERR~
+            GRAPH.EDGE.ADD likes 1 2 => (error) ERR~
+            GRAPH.ONTOLOGY.STRICT OFF => OK
+            GRAPH.NODE.ADD ship => (integer) 3
+            GRAPH.ONTOLOGY.STRICT ON => OK
+            GRAPH.NODE.ADD ship => (error) ERR~
+            GRAPH.ONTOLOGY.DELETE t => OK
+            GRAPH.ONTOLOGY.LIST => (empty array)
+            GRAPH.ONTOLOGY.LOADDEFAULT nothing => (error) ERR~
+        """)? == ""
+    }
+}

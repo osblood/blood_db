@@ -1,0 +1,82 @@
+namespace space
+
+priv fn keys(s: Space, prefix: [u8]) -> Vec<str> needs { std.sys.Fs } fails { Broken } {
+    let all: Vec<str> = []
+    s.prefix(prefix) { k, v => all.push("${std.bytes.to_str(k) ?? "?"}=${std.bytes.to_str(v) ?? "?"}"); true }?
+    all
+}
+
+test "a transaction reads its own writes, and a rollback forgets them" {
+    provide { std.sys.MemFs } {
+        let s = Space.open("/db", Options {})?
+        defer Space.close_quiet(move s)
+        s.put(b"p:b", b"1")?
+        s.put(b"p:d", b"2")?
+        s.put(b"q", b"3")?
+        s.commit(1)?
+        s.put(b"p:a", b"new")?
+        s.put(b"p:b", b"over")?
+        s.put(b"p:c", b"x")?
+        s.delete(b"p:d")?
+        s.put(b"p:e", b"end")?
+        assert keys(s, b"p:")? == ["p:a=new", "p:b=over", "p:c=x", "p:e=end"]
+        assert s.get(b"p:d")? is .None
+        assert !(s.has(b"p:d")?)
+        s.rollback()
+        assert keys(s, b"p:")? == ["p:b=1", "p:d=2"]
+        assert s.get(b"q")? == Option.Some(b"3".to_vec())
+    }
+}
+
+test "commits are there after a program that ended without a close" {
+    provide { std.sys.MemFs } {
+        {
+            let s = Space.open("/db", Options { window: Window { writes: 1000, millis: 60_000 } })?
+            defer Space.close_quiet(move s)
+            for i: u64 in 0..50 { s.put(std.bytes.of_str("k$i").view_of(), b"v")?; s.commit(5)? }
+            assert s.waiting == 50
+            s.sync()?
+            assert s.waiting == 0
+            s.put(b"open", b"never committed")?
+        }
+        let s = Space.open("/db", Options {})?
+        defer Space.close_quiet(move s)
+        assert keys(s, b"k")?.len() == 50
+        assert s.get(b"open")? is .None
+        // The mark of a sync is no row.
+        let rows: u64 = 0
+        s.range(b"", b"") { _, _ => rows += 1; true }?
+        assert rows == 50
+    }
+}
+
+test "the end of a prefix" {
+    assert after_prefix(b"ab") == b"ac".to_vec()
+    assert after_prefix([1, 0xff, 0xff]) == [2]
+    assert after_prefix([0xff]).is_empty()
+}
+
+/// Against a plain sorted map: every step does the same to both.
+test "a random run gives what a plain map gives" (seed: u64) {
+    provide { std.sys.MemFs } {
+        let s = Space.open("/db", Options {})?
+        defer Space.close_quiet(move s)
+        let sure: std.BTreeMap<Vec<u8>, Vec<u8>> = std.BTreeMap.new()
+        let open: std.BTreeMap<Vec<u8>, Vec<u8>> = std.BTreeMap.new()
+        let r = seed | 1
+        for step: u64 in 0..400 {
+            r = r.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+            let key = std.bytes.of_str("k${(r >> 33) % 40}")
+            match (r >> 50) % 10 {
+                0 => { s.commit(step)?; sure = open.clone() },
+                1 => { s.rollback(); open = sure.clone() },
+                2 | 3 => { s.delete(key.view_of())?; let _ = open.remove(key) },
+                _ => { let v = std.bytes.of_str("v$step"); s.put(key.view_of(), v.view_of())?; open.insert(key.clone(), v) },
+            }
+            assert s.get(key.view_of())? == open.get_cloned(key)
+        }
+        let seen: Vec<(Vec<u8>, Vec<u8>)> = []
+        s.prefix(b"k") { k, v => seen.push((k.to_vec(), v.to_vec())); true }?
+        assert seen == open.entries_cloned()
+    }
+}
