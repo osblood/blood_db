@@ -29,3 +29,23 @@ dependencies = []
 name = "hdb"
 server_args = ["--server"]
 description = "The server (--server) and the command line."
+
+[[content]]
+name         = "blood_db_docs"
+path         = "docs"
+display      = "Blood DB Docs"
+description  = "Book collection for Blood DB."
+version      = "0.1.0"
+status       = "ok"
+content_type = "hero_collection"
+dependencies = []
+
+[[content]]
+name         = "blood_db_manual"
+path         = "docs/blood_db_manual"
+display      = "Blood DB Manual"
+description  = "Illustrated end-user manual for Blood DB, covering the DB and Memory happs, CLI, operations, and service schemas."
+version      = "0.1.0"
+status       = "ok"
+content_type = "hero_doc"
+dependencies = []

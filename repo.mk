@@ -44,3 +44,11 @@ give-back: ## Put the kept Rust program back. It has the rows of before the take
 	@rm -f $(IN_PLACE)
 	@cp -p $(RUST_KEPT)/hero_db $(BIN)/hero_db.new && mv -f $(BIN)/hero_db.new $(BIN)/hero_db
 	@$(BIN)/hero_db --start
+
+##@ Docs
+.PHONY: docs-check docs-build
+docs-check: ## Check the Blood DB manual page order and macros
+	@$(BIN)/hdocs check docs/blood_db_manual
+
+docs-build: ## Build the Blood DB manual (PDF + ebook) with strict validation
+	@$(BIN)/hdocs build docs/blood_db_manual --strict
