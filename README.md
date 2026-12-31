@@ -2,11 +2,11 @@
 
 **The database of a Hero: keys and values as in Redis, a graph, an ontology, and search in vectors.** It is `hero_db`, written again in the language Blood. The program is `hdb`, the service is `blood_db`.
 
-> **It runs beside the Rust `hero_db`**, with a socket and data of its own, in `~/hero/var/blood_db`. It does not read the files of the Rust one, and starts empty: no data is moved over.
+> **Beside the Rust `hero_db`, or in its place.** `make run` starts it as `blood_db`, with a socket and data of its own in `~/hero/var/blood_db`. `make take-over` copies all rows from the Rust one, compares each, and starts it as `hero_db`. The Rust program and its files stay, and `make give-back` returns to them; what was written since is not in them.
 
 ## Quick start
 
-Linux, with [blood_lib](https://forge.ourworld.tf/blood_code/blood_lib) next to this checkout.
+Linux or macOS, with [blood_lib](https://forge.ourworld.tf/blood_code/blood_lib) next to this checkout.
 
 ```bash
 make run                         # builds, installs ~/hero/bin/hdb, and starts it under hero_proc
