@@ -2,6 +2,8 @@
 
 Blood DB (`hdb`) is the multi-model database engine of a Hero: it stores Redis-compatible key-value data, typed property graphs, domain ontologies, and HNSW vector indexes on disk in a single 3.6 MB native binary written in Blood.
 
+> **Part of Hero OS.** [Hero OS](https://bloodos.twin.tf/hero-os/) is all our apps together: one place to work for people and agents, on a machine that is yours. `hdb` is one of them.
+
 It implements all 129 RPC methods and every `command_exec` command of the `hero_db` contract, so existing Hero services, desktop apps (`happs`), and Redis clients work without modification. You can run Blood DB beside the Rust `hero_db` as `blood_db`, or swap it seamlessly in place with `make take-over` (and roll back anytime with `make give-back`).
 
 ## What You Can Store in Blood DB
