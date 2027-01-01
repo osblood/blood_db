@@ -12,189 +12,207 @@ use blood_db.kvs
 state db: int = 0 route
 state key: string = "" route
 state tab: string = "single"
-state draft_val: string = ""
-state append_val: string = ""
-state step_by: int = 5
-state range_start: int = 0
-state range_end: int = 31
-state mget_keys_txt: string = ""
-state mset_pairs_txt: string = ""
 
-let has_key = key.trim() != ""
+# What is typed here belongs to this one key: with another key it starts anew,
+# so a draft never lands in a key it was not written for.
+component StringEditor(db: int)
+    bind key: string
+    bind tab: string
+    state draft_val: string = ""
+    state typed: bool = false
+    state append_val: string = ""
+    state step_by: int = 5
+    state range_start: int = 0
+    state range_end: int = 31
+    state mget_keys_txt: string = ""
+    state mset_pairs_txt: string = ""
 
-query ktype = blood_db.kvs.redis_key_type(req={db=db, key=key})
-    when has_key
-query sget = blood_db.kvs.redis_get(req={db=db, key=key})
-    when has_key && ktype.?value.orValue("string") in ["string", "none"]
-query slen = blood_db.kvs.redis_strlen(req={db=db, key=key})
-    when has_key && ktype.?value.orValue("none") == "string"
-query sub_range = blood_db.kvs.redis_getrange(req={db=db, key=key, start=range_start, end=range_end})
-    when has_key && ktype.?value.orValue("none") == "string"
+    let has_key = key.trim() != ""
 
-let mget_list = mget_keys_txt.split(",").map(s, s.trim()).filter(s, s != "")
-query mget_res = blood_db.kvs.redis_mget(req={db=db, keys=mget_list})
-    when size(mget_list) > 0
+    query ktype = blood_db.kvs.redis_key_type(req={db=db, key=key})
+        when has_key
+    query sget = blood_db.kvs.redis_get(req={db=db, key=key})
+        when has_key && ktype.?value.orValue("string") in ["string", "none"]
+    query slen = blood_db.kvs.redis_strlen(req={db=db, key=key})
+        when has_key && ktype.?value.orValue("none") == "string"
+    query sub_range = blood_db.kvs.redis_getrange(req={db=db, key=key, start=range_start, end=range_end})
+        when has_key && ktype.?value.orValue("none") == "string"
 
-fn is_secret(n: string) -> bool = n.lowerAscii().contains("secret") || n.lowerAscii().contains("password") || n.lowerAscii().contains("token") || n.lowerAscii().contains("api_key")
-fn is_json(s: string) -> bool = (s.trim().startsWith("{") && s.trim().endsWith("}")) || (s.trim().startsWith("[") && s.trim().endsWith("]"))
-fn is_int_str(s: string) -> bool = s.trim() != "" && s.trim().matches("^-?[0-9]+$")
+    let mget_list = mget_keys_txt.split(",").map(s, s.trim()).filter(s, s != "")
+    query mget_res = blood_db.kvs.redis_mget(req={db=db, keys=mget_list})
+        when size(mget_list) > 0
 
-let cur_val = sget.?value.?value.orValue("")
-let cur_len = slen.?value.orValue(size(cur_val))
-let numeric = is_int_str(cur_val) || ktype.?value.orValue("none") == "none"
+    fn is_secret(n: string) -> bool = n.lowerAscii().contains("secret") || n.lowerAscii().contains("password") || n.lowerAscii().contains("token") || n.lowerAscii().contains("api_key")
+    fn is_json(s: string) -> bool = (s.trim().startsWith("{") && s.trim().endsWith("}")) || (s.trim().startsWith("[") && s.trim().endsWith("]"))
+    fn is_int_str(s: string) -> bool = s.trim() != "" && s.trim().matches("^-?[0-9]+$")
 
-action refresh_all() = local
-    do
-        reload ktype
-        reload sget
-        reload slen
-        reload sub_range
+    let cur_val = sget.?value.?value.orValue("")
+    let cur_len = slen.?value.orValue(size(cur_val))
+    let draft = typed ? draft_val : is_secret(key) ? "" : cur_val
+    # SET writes over a key of any type: only a string, or one that is not there.
+    let settable = ktype.?value.orValue("") in ["string", "none"]
+    let numeric = is_int_str(cur_val) || ktype.?value.orValue("none") == "none"
 
-action save_set() = call blood_db.kvs.redis_set(req={db=db, key=key, value=draft_val})
-    on ok
-        refresh_all()
-        toast ok ("Saved string '" + key + "' (SET → " + result.result + ")")
-    on err: toast error ("redis_set: " + err.message)
+    action refresh_all() = local
+        do
+            reload ktype
+            reload sget
+            reload slen
+            reload sub_range
 
-action save_setnx() = call blood_db.kvs.redis_setnx(req={db=db, key=key, value=draft_val})
-    on ok
-        refresh_all()
-        toast info (result ? "Created '" + key + "' via SETNX" : "SETNX skipped: '" + key + "' already exists")
-    on err: toast error ("redis_setnx: " + err.message)
+    action save_set() = call blood_db.kvs.redis_set(req={db=db, key=key, value=draft})
+        on ok
+            refresh_all()
+            set typed = false
+            toast ok ("Saved string '" + key + "' (SET → " + result.result + ")")
+        on err: toast error ("redis_set: " + err.message)
 
-action do_append() = call blood_db.kvs.redis_append(req={db=db, key=key, value=append_val})
-    on ok
-        set append_val = ""
-        refresh_all()
-        toast ok ("Appended to '" + key + "' (new length " + string(result) + " bytes)")
-    on err: toast error ("redis_append: " + err.message)
+    action save_setnx() = call blood_db.kvs.redis_setnx(req={db=db, key=key, value=draft})
+        on ok
+            refresh_all()
+            toast info (result ? "Created '" + key + "' via SETNX" : "SETNX skipped: '" + key + "' already exists")
+        on err: toast error ("redis_setnx: " + err.message)
 
-action do_incr() = call blood_db.kvs.redis_incr(req={db=db, key=key})
-    on ok
-        set draft_val = string(result)
-        refresh_all()
-        toast ok ("INCR → " + string(result))
-    on err: toast error ("redis_incr: " + err.message)
+    action do_append() = call blood_db.kvs.redis_append(req={db=db, key=key, value=append_val})
+        on ok
+            set append_val = ""
+            refresh_all()
+            toast ok ("Appended to '" + key + "' (new length " + string(result) + " bytes)")
+        on err: toast error ("redis_append: " + err.message)
 
-action do_decr() = call blood_db.kvs.redis_decr(req={db=db, key=key})
-    on ok
-        set draft_val = string(result)
-        refresh_all()
-        toast ok ("DECR → " + string(result))
-    on err: toast error ("redis_decr: " + err.message)
+    action do_incr() = call blood_db.kvs.redis_incr(req={db=db, key=key})
+        on ok
+            set typed = false
+            refresh_all()
+            toast ok ("INCR → " + string(result))
+        on err: toast error ("redis_incr: " + err.message)
 
-action do_incrby() = call blood_db.kvs.redis_incrby(req={db=db, key=key, increment=step_by})
-    on ok
-        set draft_val = string(result)
-        refresh_all()
-        toast ok ("INCRBY " + string(step_by) + " → " + string(result))
-    on err: toast error ("redis_incrby: " + err.message)
+    action do_decr() = call blood_db.kvs.redis_decr(req={db=db, key=key})
+        on ok
+            set typed = false
+            refresh_all()
+            toast ok ("DECR → " + string(result))
+        on err: toast error ("redis_decr: " + err.message)
 
-action do_decrby() = call blood_db.kvs.redis_decrby(req={db=db, key=key, decrement=step_by})
-    on ok
-        set draft_val = string(result)
-        refresh_all()
-        toast ok ("DECRBY " + string(step_by) + " → " + string(result))
-    on err: toast error ("redis_decrby: " + err.message)
+    action do_incrby() = call blood_db.kvs.redis_incrby(req={db=db, key=key, increment=step_by})
+        on ok
+            set typed = false
+            refresh_all()
+            toast ok ("INCRBY " + string(step_by) + " → " + string(result))
+        on err: toast error ("redis_incrby: " + err.message)
 
-let mset_pairs = mset_pairs_txt.split("\n").map(l, l.trim()).filter(l, l.contains("=")).map(l, [l.substring(0, l.indexOf("=")).trim(), l.substring(l.indexOf("=") + 1).trim()]).flatten()
-action run_mset() = call blood_db.kvs.redis_mset(req={db=db, pairs=mset_pairs})
-    on ok
-        reload mget_res
-        toast ok ("MSET wrote " + string(size(mset_pairs) / 2) + " key/value pairs")
-    on err: toast error ("redis_mset: " + err.message)
+    action do_decrby() = call blood_db.kvs.redis_decrby(req={db=db, key=key, decrement=step_by})
+        on ok
+            set typed = false
+            refresh_all()
+            toast ok ("DECRBY " + string(step_by) + " → " + string(result))
+        on err: toast error ("redis_decrby: " + err.message)
+
+    let mset_pairs = mset_pairs_txt.split("\n").map(l, l.trim()).filter(l, l.contains("=")).map(l, [l.substring(0, l.indexOf("=")).trim(), l.substring(l.indexOf("=") + 1).trim()]).flatten()
+    action run_mset() = call blood_db.kvs.redis_mset(req={db=db, pairs=mset_pairs})
+        on ok
+            reload mget_res
+            toast ok ("MSET wrote " + string(size(mset_pairs) / 2) + " key/value pairs")
+        on err: toast error ("redis_mset: " + err.message)
+
+    Column gap=4
+        PageHead "Strings & Atomic Counters" sub=("Inspect, edit, format JSON payloads, and run atomic counter operations in db " + string(db))
+
+        Tabs value<=>tab
+            Tab "Single Key & Counter" value="single"
+                Column gap=4
+                    KeyPickerBar db=db want_type="string" key_name<=>key placeholder="Select or enter a string/counter key…"
+                        on reload_key: refresh_all()
+
+                    if !has_key
+                        EmptyState "Select or type a key name above to inspect or create a String / Counter in this database." icon="doc"
+                    else
+                        Grid columns=2 min=320 gap=4
+                            Card title=("Current Stored Value · " + string(cur_len) + " bytes")
+                                Column gap=2
+                                    Row gap=2 align=center wrap=true
+                                        Pill (is_json(cur_val) ? "JSON detected" : numeric && cur_val != "" ? "64-bit Integer" : "UTF-8 String") tone="info"
+                                        if is_secret(key)
+                                            Pill "Masked secret" tone="warning"
+                                        Button "Copy Current into Editor" size=sm
+                                            on click
+                                                set draft_val = cur_val
+                                                set typed = true
+                                    if is_secret(key)
+                                        Masked value=cur_val
+                                    elif cur_val == "" && ktype.?value.hasValue() && ktype.?value.orValue("none") == "none"
+                                        Note "Key does not exist yet. Save a value on the right to create it."
+                                    else
+                                        Code cur_val lang=(is_json(cur_val) ? "json" : "plain")
+                                        CopyButton cur_val label="Copy value" size="sm"
+
+                            Card title="Write / Overwrite Value"
+                                Column gap=3
+                                    CodeEditor value=draft lang=(is_json(draft) ? "json" : "plain") height="200px"
+                                        on input
+                                            set draft_val = value
+                                            set typed = true
+                                    Row gap=2 wrap=true
+                                        Button "Save (SET)" tone=primary icon="save" disabled=(!typed || !settable || save_set.running)
+                                            on click: save_set()
+                                        Button "Set If Absent (SETNX)" disabled=(!typed || save_setnx.running)
+                                            on click: save_setnx()
+                                    Divider
+                                    Field "Append suffix (APPEND)"
+                                        Row gap=2
+                                            TextInput value<=>append_val placeholder="Suffix bytes to append…" grow=true
+                                            Button "Append" disabled=(append_val == "" || do_append.running)
+                                                on click: do_append()
+
+                        Grid columns=2 min=320 gap=4
+                            Card title="Atomic Integer Counter (INCR / DECR)"
+                                Column gap=3
+                                    if !numeric && cur_val != ""
+                                        Alert "Stored value is not a base-10 integer; INCR/DECR will return an integer error unless replaced." tone="warning"
+                                    Row gap=2 align=end wrap=true
+                                        Button "-1 (DECR)" disabled=(!numeric || do_decr.running)
+                                            on click: do_decr()
+                                        Button "+1 (INCR)" tone=primary disabled=(!numeric || do_incr.running)
+                                            on click: do_incr()
+                                        Field "Step (N)"
+                                            NumberInput value<=>step_by min=1 max=1000000000 step=1 width="120px"
+                                        Button ("-" + string(step_by) + " (DECRBY)") disabled=(!numeric || do_decrby.running)
+                                            on click: do_decrby()
+                                        Button ("+" + string(step_by) + " (INCRBY)") tone=primary disabled=(!numeric || do_incrby.running)
+                                            on click: do_incrby()
+
+                            Card title="Byte Slice Inspector (GETRANGE)"
+                                Column gap=3
+                                    Row gap=2 align=end
+                                        Field "Start byte"
+                                            NumberInput value<=>range_start step=1 width="110px"
+                                        Field "End byte"
+                                            NumberInput value<=>range_end step=1 width="110px"
+                                        Button "Read Slice" size=sm
+                                            on click: reload sub_range
+                                    Code sub_range.?value.orValue("") lang="plain"
+
+            Tab "Batch MGET / MSET" value="batch"
+                Grid columns=2 min=320 gap=4
+                    Card title="Multi-Get (MGET)"
+                        Column gap=3
+                            Field "Comma-separated key names"
+                                TextInput value<=>mget_keys_txt placeholder="e.g. my_k1, my_k2" mono=true
+                            if size(mget_list) > 0
+                                Code mget_res.?value.?values.orValue("[]") lang="json"
+                            else
+                                Note "Enter one or more comma-separated keys to read them in one RPC."
+
+                    Card title="Multi-Set (MSET)"
+                        Column gap=3
+                            Field "One key=value pair per line"
+                                TextArea value<=>mset_pairs_txt rows=5 placeholder="my_k1=alpha\nmy_k2=beta" mono=true
+                            Button "Execute MSET" tone=primary disabled=(size(mset_pairs) < 2 || run_mset.running)
+                                on click: run_mset()
 
 DbFrame active="strings" db=db crumbs=[{label="Databases", to="main"}, {label="Keys", to="keys"}, {label="Strings & Counters", to=""}]
     on switch_db
         set db = to_db
         set key = ""
-    PageHead "Strings & Atomic Counters" sub=("Inspect, edit, format JSON payloads, and run atomic counter operations in db " + string(db))
-
-    Tabs value<=>tab
-        Tab "Single Key & Counter" value="single"
-            Column gap=4
-                KeyPickerBar db=db want_type="string" key_name<=>key placeholder="Select or enter a string/counter key…"
-                    on reload_key
-                        set draft_val = cur_val
-                        refresh_all()
-
-                if !has_key
-                    EmptyState "Select or type a key name above to inspect or create a String / Counter in this database." icon="doc"
-                else
-                    Grid columns=2 min=320 gap=4
-                        Card title=("Current Stored Value · " + string(cur_len) + " bytes")
-                            Column gap=2
-                                Row gap=2 align=center wrap=true
-                                    Pill (is_json(cur_val) ? "JSON detected" : numeric && cur_val != "" ? "64-bit Integer" : "UTF-8 String") tone="info"
-                                    if is_secret(key)
-                                        Pill "Masked secret" tone="warning"
-                                    Button "Copy Current into Editor" size=sm
-                                        on click: set draft_val = cur_val
-                                if is_secret(key)
-                                    Masked value=cur_val
-                                elif cur_val == "" && ktype.?value.hasValue() && ktype.?value.orValue("none") == "none"
-                                    Note "Key does not exist yet. Save a value on the right to create it."
-                                else
-                                    Code cur_val lang=(is_json(cur_val) ? "json" : "plain")
-                                    CopyButton cur_val label="Copy value" size="sm"
-
-                        Card title="Write / Overwrite Value"
-                            Column gap=3
-                                CodeEditor value<=>draft_val lang=(is_json(draft_val) ? "json" : "plain") height="200px"
-                                Row gap=2 wrap=true
-                                    Button "Save (SET)" tone=primary icon="save" disabled=save_set.running
-                                        on click: save_set()
-                                    Button "Set If Absent (SETNX)" disabled=save_setnx.running
-                                        on click: save_setnx()
-                                Divider
-                                Field "Append suffix (APPEND)"
-                                    Row gap=2
-                                        TextInput value<=>append_val placeholder="Suffix bytes to append…" grow=true
-                                        Button "Append" disabled=(append_val == "" || do_append.running)
-                                            on click: do_append()
-
-                    Grid columns=2 min=320 gap=4
-                        Card title="Atomic Integer Counter (INCR / DECR)"
-                            Column gap=3
-                                if !numeric && cur_val != ""
-                                    Alert "Stored value is not a base-10 integer; INCR/DECR will return an integer error unless replaced." tone="warning"
-                                Row gap=2 align=end wrap=true
-                                    Button "-1 (DECR)" disabled=(!numeric || do_decr.running)
-                                        on click: do_decr()
-                                    Button "+1 (INCR)" tone=primary disabled=(!numeric || do_incr.running)
-                                        on click: do_incr()
-                                    Field "Step (N)"
-                                        NumberInput value<=>step_by min=1 max=1000000000 step=1 width="120px"
-                                    Button ("-" + string(step_by) + " (DECRBY)") disabled=(!numeric || do_decrby.running)
-                                        on click: do_decrby()
-                                    Button ("+" + string(step_by) + " (INCRBY)") tone=primary disabled=(!numeric || do_incrby.running)
-                                        on click: do_incrby()
-
-                        Card title="Byte Slice Inspector (GETRANGE)"
-                            Column gap=3
-                                Row gap=2 align=end
-                                    Field "Start byte"
-                                        NumberInput value<=>range_start step=1 width="110px"
-                                    Field "End byte"
-                                        NumberInput value<=>range_end step=1 width="110px"
-                                    Button "Read Slice" size=sm
-                                        on click: reload sub_range
-                                Code sub_range.?value.orValue("") lang="plain"
-
-        Tab "Batch MGET / MSET" value="batch"
-            Grid columns=2 min=320 gap=4
-                Card title="Multi-Get (MGET)"
-                    Column gap=3
-                        Field "Comma-separated key names"
-                            TextInput value<=>mget_keys_txt placeholder="e.g. my_k1, my_k2" mono=true
-                        if size(mget_list) > 0
-                            Code mget_res.?value.?values.orValue("[]") lang="json"
-                        else
-                            Note "Enter one or more comma-separated keys to read them in one RPC."
-
-                Card title="Multi-Set (MSET)"
-                    Column gap=3
-                        Field "One key=value pair per line"
-                            TextArea value<=>mset_pairs_txt rows=5 placeholder="my_k1=alpha\nmy_k2=beta" mono=true
-                        Button "Execute MSET" tone=primary disabled=(size(mset_pairs) < 2 || run_mset.running)
-                            on click: run_mset()
+    for at in [string(db) + "/" + key] key at
+        StringEditor db=db key<=>key tab<=>tab

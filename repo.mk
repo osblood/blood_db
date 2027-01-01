@@ -5,7 +5,7 @@ CONTRACT = hero_db
 COMPAT_CMD = python3 compatibility_test/compare.py
 
 ##@ blood_db
-.PHONY: contract clients defaults performance screens test-screens
+.PHONY: contract clients defaults performance test-screens
 contract: ## Copy the contract again from ../hero_db, not the screens: those are ours. Commit it by itself
 	@rsync -a --delete --exclude=/oschema --exclude=/happs --exclude=/happs2 ../hero_db/services/hero_db/ services/hero_db/
 	@git status --short services
@@ -19,11 +19,7 @@ defaults: ## The ten ontologies that come with the program, from ../hero_db (onl
 performance: release ## Rust beside ours: writes target/performance.json
 	@python3 performance_test/measure.py
 
-screens: ## happs (for the Rust Navigator) is a copy of happs2: change it there, then this
-	@rsync -a --delete services/hero_db/happs2/ services/hero_db/happs/
-
 test-screens: ## Open every page of the screens, and use them, on the service that runs here. In database 991, which it deletes
-	@diff -r services/hero_db/happs2 services/hero_db/happs
 	@python3 integration_test/screens.py
 
 RUST_KEPT = $(HOME)/hero/var/hero_db_rust
@@ -32,7 +28,7 @@ AS_RUST = target/in_place
 .PHONY: take-over give-back release-in-place
 release-in-place: release ## The program for a Hero where it is hero_db: the same, but its screens call hero_db
 	@mkdir -p $(AS_RUST) && rsync -a --delete services/hero_db $(AS_RUST)/
-	@grep -rl blood_db $(AS_RUST)/hero_db/happs $(AS_RUST)/hero_db/happs2 | xargs perl -pi -e 's/hero\.blood_db/hero.db/g; s/blood_db/hero_db/g'
+	@grep -rl blood_db $(AS_RUST)/hero_db/happs2 | xargs perl -pi -e 's/hero\.blood_db/hero.db/g; s/blood_db/hero_db/g'
 	@$(OSCHEMA) meta $(AS_RUST)/hero_db hero_db $(DIR) $(PKG) "$(COMMIT)"
 	@$(BLOOD) build $(ROOT).main -o $(AS_RUST)/$(NAME); code=$$?; \
 	    $(OSCHEMA) meta services/hero_db hero_db $(DIR) $(PKG) "$(COMMIT)"; exit $$code

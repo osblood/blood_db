@@ -12,180 +12,188 @@ use blood_db.kvs
 
 state db: int = 0 route
 state key: string = "" route
-state find_q: string = ""
-state new_field: string = ""
-state new_value: string = ""
-state inspect_field: string = ""
-state edit_val: string = ""
-state hincr_step: int = 1
-state del_field: string = ""
-state hmset_txt: string = ""
-state hmget_txt: string = ""
 
-let has_key = key.trim() != ""
+# What is typed here belongs to this one key: with another key it starts anew,
+# so a draft never lands in a key it was not written for.
+component HashEditor(db: int)
+    bind key: string
+    state find_q: string = ""
+    state new_field: string = ""
+    state new_value: string = ""
+    state inspect_field: string = ""
+    state edit_val: string = ""
+    state hincr_step: int = 1
+    state del_field: string = ""
+    state hmset_txt: string = ""
+    state hmget_txt: string = ""
 
-query ktype = blood_db.kvs.redis_key_type(req={db=db, key=key})
-    when has_key
-query hall = blood_db.kvs.redis_hgetall(req={db=db, key=key})
-    when has_key && ktype.?value.orValue("hash") in ["hash", "none"]
-query hlen = blood_db.kvs.redis_hlen(req={db=db, key=key})
-    when has_key && ktype.?value.orValue("none") == "hash"
+    let has_key = key.trim() != ""
 
-let hmget_fields = hmget_txt.split(",").map(s, s.trim()).filter(s, s != "")
-query hmget_res = blood_db.kvs.redis_hmget(req={db=db, key=key, fields=hmget_fields})
-    when has_key && size(hmget_fields) > 0
+    query ktype = blood_db.kvs.redis_key_type(req={db=db, key=key})
+        when has_key
+    query hall = blood_db.kvs.redis_hgetall(req={db=db, key=key})
+        when has_key && ktype.?value.orValue("hash") in ["hash", "none"]
+    query hlen = blood_db.kvs.redis_hlen(req={db=db, key=key})
+        when has_key && ktype.?value.orValue("none") == "hash"
 
-fn is_secret(n: string) -> bool = n.lowerAscii().contains("secret") || n.lowerAscii().contains("password") || n.lowerAscii().contains("token") || n.lowerAscii().contains("api_key")
-fn is_vec_val(k: string, f: string, v: string) -> bool = k.startsWith("vec:") || k.contains(":hnsw") || f in ["vector", "embedding", "hnsw", "neighbors", "meta"] || (v.trim().startsWith("[") && v.trim().endsWith("]") && v.contains(".") && v.contains(","))
-fn infer_kind(k: string, f: string, v: string) -> string = is_secret(f) ? "Secret" : is_vec_val(k, f, v) ? "HNSW / Vector" : ((v.trim().startsWith("{") && v.trim().endsWith("}")) || (v.trim().startsWith("[") && v.trim().endsWith("]"))) ? "JSON" : (v.trim() != "" && v.trim().matches("^-?[0-9]+$")) ? "Integer" : "String"
+    let hmget_fields = hmget_txt.split(",").map(s, s.trim()).filter(s, s != "")
+    query hmget_res = blood_db.kvs.redis_hmget(req={db=db, key=key, fields=hmget_fields})
+        when has_key && size(hmget_fields) > 0
 
-let fmap = hall.?value.?fields.orValue({})
-let rows = fmap.map(f, {field=f, value=fmap[?f].orValue(""), kind=infer_kind(key, f, fmap[?f].orValue("")), bytes=size(fmap[?f].orValue(""))})
-let sel_val = inspect_field != "" ? fmap[?inspect_field].orValue("") : ""
-let sel_kind = inspect_field != "" ? infer_kind(key, inspect_field, sel_val) : "String"
-let vec_dims = sel_val.trim().startsWith("[") && sel_val.trim().endsWith("]") && sel_val.trim() != "[]" ? size(sel_val.trim().substring(1, size(sel_val.trim()) - 1).split(",")) : 0
+    fn is_secret(n: string) -> bool = n.lowerAscii().contains("secret") || n.lowerAscii().contains("password") || n.lowerAscii().contains("token") || n.lowerAscii().contains("api_key")
+    fn is_vec_val(k: string, f: string, v: string) -> bool = k.startsWith("vec:") || k.contains(":hnsw") || f in ["vector", "embedding", "hnsw", "neighbors", "meta"] || (v.trim().startsWith("[") && v.trim().endsWith("]") && v.contains(".") && v.contains(","))
+    fn infer_kind(k: string, f: string, v: string) -> string = is_secret(f) ? "Secret" : is_vec_val(k, f, v) ? "HNSW / Vector" : ((v.trim().startsWith("{") && v.trim().endsWith("}")) || (v.trim().startsWith("[") && v.trim().endsWith("]"))) ? "JSON" : (v.trim() != "" && v.trim().matches("^-?[0-9]+$")) ? "Integer" : "String"
 
-action refresh_hash() = local
-    do
-        reload ktype
-        reload hall
-        reload hlen
+    let fmap = hall.?value.?fields.orValue({})
+    let rows = fmap.map(f, {field=f, value=fmap[?f].orValue(""), kind=infer_kind(key, f, fmap[?f].orValue("")), bytes=size(fmap[?f].orValue(""))})
+    let sel_val = inspect_field != "" ? fmap[?inspect_field].orValue("") : ""
+    let sel_kind = inspect_field != "" ? infer_kind(key, inspect_field, sel_val) : "String"
+    let vec_dims = sel_val.trim().startsWith("[") && sel_val.trim().endsWith("]") && sel_val.trim() != "[]" ? size(sel_val.trim().substring(1, size(sel_val.trim()) - 1).split(",")) : 0
 
-action add_field() = call blood_db.kvs.redis_hset(req={db=db, key=key, field=new_field.trim(), value=new_value})
-    on ok
-        toast ok ("HSET '" + new_field.trim() + "' on " + key)
-        set new_field = ""
-        set new_value = ""
-        refresh_hash()
-    on err: toast error ("redis_hset: " + err.message)
+    action refresh_hash() = local
+        do
+            reload ktype
+            reload hall
+            reload hlen
 
-action save_field() = call blood_db.kvs.redis_hset(req={db=db, key=key, field=inspect_field, value=edit_val})
-    on ok
-        toast ok ("Updated field '" + inspect_field + "'")
-        refresh_hash()
-    on err: toast error ("redis_hset: " + err.message)
+    action add_field() = call blood_db.kvs.redis_hset(req={db=db, key=key, field=new_field.trim(), value=new_value})
+        on ok
+            toast ok ("HSET '" + new_field.trim() + "' on " + key)
+            set new_field = ""
+            set new_value = ""
+            refresh_hash()
+        on err: toast error ("redis_hset: " + err.message)
 
-action incr_field() = call blood_db.kvs.redis_hincrby(req={db=db, key=key, field=inspect_field, increment=hincr_step})
-    on ok
-        set edit_val = string(result)
-        refresh_hash()
-        toast ok ("HINCRBY '" + inspect_field + "' → " + string(result))
-    on err: toast error ("redis_hincrby: " + err.message)
+    action save_field() = call blood_db.kvs.redis_hset(req={db=db, key=key, field=inspect_field, value=edit_val})
+        on ok
+            toast ok ("Updated field '" + inspect_field + "'")
+            refresh_hash()
+        on err: toast error ("redis_hset: " + err.message)
 
-action remove_field() = call blood_db.kvs.redis_hdel(req={db=db, key=key, field=del_field})
-    on ok
-        if inspect_field == del_field: set inspect_field = ""
-        toast ok ("Deleted field '" + del_field + "'")
-        set del_field = ""
-        refresh_hash()
-    on err: toast error ("redis_hdel: " + err.message)
+    action incr_field() = call blood_db.kvs.redis_hincrby(req={db=db, key=key, field=inspect_field, increment=hincr_step})
+        on ok
+            set edit_val = string(result)
+            refresh_hash()
+            toast ok ("HINCRBY '" + inspect_field + "' → " + string(result))
+        on err: toast error ("redis_hincrby: " + err.message)
 
-let hmset_pairs = hmset_txt.split("\n").map(l, l.trim()).filter(l, l.contains("=")).map(l, [l.substring(0, l.indexOf("=")).trim(), l.substring(l.indexOf("=") + 1).trim()]).flatten()
-action run_hmset() = call blood_db.kvs.redis_hmset(req={db=db, key=key, pairs=hmset_pairs})
-    on ok
-        set hmset_txt = ""
-        refresh_hash()
-        toast ok ("HMSET updated " + string(size(hmset_pairs) / 2) + " fields")
-    on err: toast error ("redis_hmset: " + err.message)
+    action remove_field() = call blood_db.kvs.redis_hdel(req={db=db, key=key, field=del_field})
+        on ok
+            if inspect_field == del_field: set inspect_field = ""
+            toast ok ("Deleted field '" + del_field + "'")
+            set del_field = ""
+            refresh_hash()
+        on err: toast error ("redis_hdel: " + err.message)
+
+    let hmset_pairs = hmset_txt.split("\n").map(l, l.trim()).filter(l, l.contains("=")).map(l, [l.substring(0, l.indexOf("=")).trim(), l.substring(l.indexOf("=") + 1).trim()]).flatten()
+    action run_hmset() = call blood_db.kvs.redis_hmset(req={db=db, key=key, pairs=hmset_pairs})
+        on ok
+            set hmset_txt = ""
+            refresh_hash()
+            toast ok ("HMSET updated " + string(size(hmset_pairs) / 2) + " fields")
+        on err: toast error ("redis_hmset: " + err.message)
+
+    Column gap=4
+        PageHead "Hashes & HNSW Field Viewer" sub=("Inspect hash maps, HNSW vector metadata fields, atomic field counters, and batch HMSET/HMGET in db " + string(db))
+
+        KeyPickerBar db=db want_type="hash" key_name<=>key placeholder="Select or enter a hash key (e.g. user:1 or vec:idx)…"
+            on reload_key: refresh_hash()
+
+        if !has_key
+            EmptyState "Select or enter a Hash key above to view or edit its fields." icon="grid"
+        else
+            Card title="Add or Update Field (HSET)"
+                Row gap=2 align=end wrap=true
+                    Field "Field name"
+                        TextInput value<=>new_field placeholder="e.g. email or embedding" mono=true
+                    Field "Value"
+                        TextInput value<=>new_value placeholder="Field value (JSON, float vector, integer, text)…" grow=true
+                    Button "Set Field (HSET)" tone=primary icon="plus" disabled=(new_field.trim() == "" || add_field.running)
+                        on click: add_field()
+
+            Card title=("Hash Fields · " + string(hlen.?value.orValue(size(rows))))
+                if hall.loading && size(rows) == 0
+                    Skeleton rows=4
+                else
+                    Table rows as row key=row.field search=true find<=>find_q placeholder="Filter fields by name, value, or type…" page_size=25 selected=inspect_field
+                        Col "Field" width="220px"
+                            Link row.field
+                                on click
+                                    set inspect_field = row.field
+                                    set edit_val = row.value
+                        Col "Inferred Type" width="150px"
+                            Pill row.kind tone=(row.kind == "HNSW / Vector" ? "accent" : row.kind == "Secret" ? "warning" : row.kind == "JSON" ? "info" : row.kind == "Integer" ? "success" : "neutral")
+                        Col "Value Preview"
+                            if row.kind == "Secret"
+                                Masked value=row.value
+                            else
+                                Text (size(row.value) > 90 ? row.value.substring(0, 90) + "…" : row.value) mono=true
+                        Col "Bytes" width="90px"
+                            Text string(row.bytes) tone=mut
+                        Col "Actions" width="200px" sort=false
+                            Row gap=1 justify=end
+                                Button "Inspect / Edit" size=sm tone=primary
+                                    on click
+                                        set inspect_field = row.field
+                                        set edit_val = row.value
+                                Button "Delete" size=sm tone=danger icon="trash"
+                                    on click: set del_field = row.field
+
+            Grid columns=2 min=320 gap=4
+                Card title="Batch HMSET"
+                    Column gap=2
+                        Field "field=value lines"
+                            TextArea value<=>hmset_txt rows=4 placeholder="role=admin\nvisits=10" mono=true
+                        Button "Run HMSET" tone=primary disabled=(size(hmset_pairs) < 2 || run_hmset.running)
+                            on click: run_hmset()
+                Card title="Batch HMGET"
+                    Column gap=2
+                        Field "Comma-separated field names"
+                            TextInput value<=>hmget_txt placeholder="role, visits" mono=true
+                        if size(hmget_fields) > 0
+                            Code hmget_res.?value.?values.orValue("[]") lang="json"
+                        else
+                            Note "Enter field names above to read multiple hash fields at once."
+
+        Drawer ("Hash Field · " + inspect_field) open=(inspect_field != "") width=500
+            on close: set inspect_field = ""
+            Column gap=3
+                Row gap=2 align=center
+                    Pill sel_kind tone=(sel_kind == "HNSW / Vector" ? "accent" : "info")
+                    Pill (string(size(sel_val)) + " bytes") tone="neutral"
+                    if vec_dims > 0
+                        Pill (string(vec_dims) + " dimensions") tone="success"
+                if sel_kind == "HNSW / Vector"
+                    Card title="HNSW / Vector Field Summary"
+                        Column gap=2
+                            KeyValue [["Hash Key", key], ["Field", inspect_field], ["Detected Kind", "HNSW Vector / Metadata"], ["Dimensions", vec_dims > 0 ? string(vec_dims) : "metadata record"]]
+                            Button "Open Vector Similarity Search →" size=sm
+                                on click: browse ("vector_search" + (db > 0 ? "?db=" + string(db) : ""))
+                if sel_kind == "Secret"
+                    Masked value=sel_val
+                Field "Edit Field Value (HSET)"
+                    CodeEditor value<=>edit_val lang=(sel_kind in ["JSON", "HNSW / Vector"] ? "json" : "plain") height="180px"
+                if sel_kind == "Integer"
+                    Row gap=2 align=end
+                        Field "Increment step (HINCRBY)"
+                            NumberInput value<=>hincr_step step=1 width="130px"
+                        Button ("HINCRBY " + string(hincr_step)) tone=primary disabled=incr_field.running
+                            on click: incr_field()
+            slot actions
+                FormActions
+                    Button "Save Field (HSET)" tone=primary disabled=save_field.running
+                        on click: save_field()
+                    slot danger
+                        Button "Delete Field" tone=danger icon="trash"
+                            on click: set del_field = inspect_field
+
+        Confirm ("Delete field '" + del_field + "' from '" + key + "'?") open=(del_field != "") effect=("Executes HDEL on '" + key + "' in db " + string(db) + ".") object=[["Hash Key", key], ["Field", del_field]] verb="Delete Field" tone="danger"
+            on cancel: set del_field = ""
+            on confirm: remove_field()
 
 DbFrame active="hashes" db=db crumbs=[{label="Databases", to="main"}, {label="Keys", to="keys"}, {label="Hashes", to=""}]
     on switch_db
         set db = to_db
         set key = ""
-        set inspect_field = ""
-    PageHead "Hashes & HNSW Field Viewer" sub=("Inspect hash maps, HNSW vector metadata fields, atomic field counters, and batch HMSET/HMGET in db " + string(db))
-
-    KeyPickerBar db=db want_type="hash" key_name<=>key placeholder="Select or enter a hash key (e.g. user:1 or vec:idx)…"
-        on reload_key: refresh_hash()
-
-    if !has_key
-        EmptyState "Select or enter a Hash key above to view or edit its fields." icon="grid"
-    else
-        Card title="Add or Update Field (HSET)"
-            Row gap=2 align=end wrap=true
-                Field "Field name"
-                    TextInput value<=>new_field placeholder="e.g. email or embedding" mono=true
-                Field "Value"
-                    TextInput value<=>new_value placeholder="Field value (JSON, float vector, integer, text)…" grow=true
-                Button "Set Field (HSET)" tone=primary icon="plus" disabled=(new_field.trim() == "" || add_field.running)
-                    on click: add_field()
-
-        Card title=("Hash Fields · " + string(hlen.?value.orValue(size(rows))))
-            if hall.loading && size(rows) == 0
-                Skeleton rows=4
-            else
-                Table rows as row key=row.field search=true find<=>find_q placeholder="Filter fields by name, value, or type…" page_size=25 selected=inspect_field
-                    Col "Field" width="220px"
-                        Link row.field
-                            on click
-                                set inspect_field = row.field
-                                set edit_val = row.value
-                    Col "Inferred Type" width="150px"
-                        Pill row.kind tone=(row.kind == "HNSW / Vector" ? "accent" : row.kind == "Secret" ? "warning" : row.kind == "JSON" ? "info" : row.kind == "Integer" ? "success" : "neutral")
-                    Col "Value Preview"
-                        if row.kind == "Secret"
-                            Masked value=row.value
-                        else
-                            Text (size(row.value) > 90 ? row.value.substring(0, 90) + "…" : row.value) mono=true
-                    Col "Bytes" width="90px"
-                        Text string(row.bytes) tone=mut
-                    Col "Actions" width="200px" sort=false
-                        Row gap=1 justify=end
-                            Button "Inspect / Edit" size=sm tone=primary
-                                on click
-                                    set inspect_field = row.field
-                                    set edit_val = row.value
-                            Button "Delete" size=sm tone=danger icon="trash"
-                                on click: set del_field = row.field
-
-        Grid columns=2 min=320 gap=4
-            Card title="Batch HMSET"
-                Column gap=2
-                    Field "field=value lines"
-                        TextArea value<=>hmset_txt rows=4 placeholder="role=admin\nvisits=10" mono=true
-                    Button "Run HMSET" tone=primary disabled=(size(hmset_pairs) < 2 || run_hmset.running)
-                        on click: run_hmset()
-            Card title="Batch HMGET"
-                Column gap=2
-                    Field "Comma-separated field names"
-                        TextInput value<=>hmget_txt placeholder="role, visits" mono=true
-                    if size(hmget_fields) > 0
-                        Code hmget_res.?value.?values.orValue("[]") lang="json"
-                    else
-                        Note "Enter field names above to read multiple hash fields at once."
-
-    Drawer ("Hash Field · " + inspect_field) open=(inspect_field != "") width=500
-        on close: set inspect_field = ""
-        Column gap=3
-            Row gap=2 align=center
-                Pill sel_kind tone=(sel_kind == "HNSW / Vector" ? "accent" : "info")
-                Pill (string(size(sel_val)) + " bytes") tone="neutral"
-                if vec_dims > 0
-                    Pill (string(vec_dims) + " dimensions") tone="success"
-            if sel_kind == "HNSW / Vector"
-                Card title="HNSW / Vector Field Summary"
-                    Column gap=2
-                        KeyValue [["Hash Key", key], ["Field", inspect_field], ["Detected Kind", "HNSW Vector / Metadata"], ["Dimensions", vec_dims > 0 ? string(vec_dims) : "metadata record"]]
-                        Button "Open Vector Similarity Search →" size=sm
-                            on click: browse ("vector_search" + (db > 0 ? "?db=" + string(db) : ""))
-            if sel_kind == "Secret"
-                Masked value=sel_val
-            Field "Edit Field Value (HSET)"
-                CodeEditor value<=>edit_val lang=(sel_kind in ["JSON", "HNSW / Vector"] ? "json" : "plain") height="180px"
-            if sel_kind == "Integer"
-                Row gap=2 align=end
-                    Field "Increment step (HINCRBY)"
-                        NumberInput value<=>hincr_step step=1 width="130px"
-                    Button ("HINCRBY " + string(hincr_step)) tone=primary disabled=incr_field.running
-                        on click: incr_field()
-        slot actions
-            FormActions
-                Button "Save Field (HSET)" tone=primary disabled=save_field.running
-                    on click: save_field()
-                slot danger
-                    Button "Delete Field" tone=danger icon="trash"
-                        on click: set del_field = inspect_field
-
-    Confirm ("Delete field '" + del_field + "' from '" + key + "'?") open=(del_field != "") effect=("Executes HDEL on '" + key + "' in db " + string(db) + ".") object=[["Hash Key", key], ["Field", del_field]] verb="Delete Field" tone="danger"
-        on cancel: set del_field = ""
-        on confirm: remove_field()
+    for at in [string(db) + "/" + key] key at
+        HashEditor db=db key<=>key

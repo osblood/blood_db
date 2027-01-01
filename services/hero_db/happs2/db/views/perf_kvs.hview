@@ -44,7 +44,7 @@ let slow_rows = lat_rows.filter(r, r.us >= slow_thresh_us)
 let chart_bars = [{stage="MSET", ops_sec=math.round(mset_ops_s)}, {stage="MGET", ops_sec=math.round(mget_ops_s)}, {stage="Combined", ops_sec=math.round(total_ops_s)}]
 let lat_chart = lat_rows.slice(0, math.least(30, size(lat_rows))).map(r, {step="#" + string(r.idx), us=r.us})
 
-action alloc_and_switch(target: int) = call blood_db.kvs.database_create(req={db=target, encrypted=true})
+action alloc_and_switch(target: int) = call blood_db.kvs.database_create(req={db=target})
     on ok
         set db = result
         toast ok ("Switched to isolated benchmark database db " + string(result))

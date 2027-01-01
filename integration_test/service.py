@@ -6,7 +6,9 @@ from concurrent.futures import ThreadPoolExecutor
 HERO = pathlib.Path.home() / "hero"
 BIN = str(pathlib.Path(os.environ.get("PATH_BIN", HERO / "bin")) / "hdb")
 SOCKETS = HERO / "var/sockets/local"
-SOCKET = SOCKETS / "blood_db/rpc_bin.sock"
+# After `make take-over` it runs under the name of the Rust one.
+SERVICE = "hero_db" if (HERO / "var/blood_db/in_place").exists() else "blood_db"
+SOCKET = SOCKETS / SERVICE / "rpc_bin.sock"
 DB = 990
 
 
@@ -30,7 +32,7 @@ class Router(http.client.HTTPConnection):
         self.sock.connect(str(SOCKETS / "hero_router/rpc.sock"))
 
     def call(self, domain, method, params):
-        self.request("POST", f"/local/blood_db/api/{domain}/rpc", json.dumps({"jsonrpc": "2.0", "id": 1, "method": method, "params": params}), {"content-type": "application/json"})
+        self.request("POST", f"/local/{SERVICE}/api/{domain}/rpc", json.dumps({"jsonrpc": "2.0", "id": 1, "method": method, "params": params}), {"content-type": "application/json"})
         a = json.loads(self.getresponse().read())
         assert "result" in a, f"{method}: {a}"
         return a["result"]

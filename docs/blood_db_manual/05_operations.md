@@ -4,9 +4,9 @@ The `hdb` binary acts as both the long-running background service (`hdb --server
 
 ## Live Health, Memory, and Compaction in the DB App
 
-Open **Server Info, Health & Memory** under the System section of `happs/db` to check daemon liveness, inspect RSS memory headroom, send an end-to-end `server_ping` probe through `hero_router`, and view full `server_info` sections (`Server`, `Memory`, `Stats`, `Keyspace`, `Persistence`):
+Open **Server Info, Health & Memory** under the System section of `happs2/db` to check daemon liveness, inspect RSS memory headroom, send an end-to-end `server_ping` probe through `hero_router`, and view full `server_info` sections (`Server`, `Memory`, `Stats`, `Keyspace`, `Persistence`):
 
-<!-- mdbooklet:image width="100%" align="center" caption="Server Info, Health & Memory in happs/db showing live daemon status, RSS memory footprint, open database count, uptime, an interactive server_ping probe, and server_info sections." -->
+<!-- mdbooklet:image width="100%" align="center" caption="Server Info, Health & Memory in happs2/db showing live daemon status, RSS memory footprint, open database count, uptime, an interactive server_ping probe, and server_info sections." -->
 ![Blood DB Server Health and Telemetry](img/06_db_sys_health.png)
 
 Use the **Storage & Compaction →** button in the top-right corner to trigger manual compaction and inspect storage metrics, or open **System Config** to review active runtime parameters.
@@ -32,7 +32,7 @@ All status and metadata inspection flags (`--status`, `--list`, `--health`, `--v
 | `hdb --server` | Run the RPC server directly in the foreground (used by `hero_proc` or debugging). |
 | `hdb --screen` | Force `--start` to run inside a `screen` session even when `hero_proc` is reachable. |
 | `hdb --version` / `--info` | Display version, commit stamp, and Hero service metadata. |
-| `hdb --meta` | Emit embedded schemas, `happs`, and flows metadata as JSON. |
+| `hdb --meta` | Emit embedded schemas, `happs2`, and flows metadata as JSON. |
 <!-- mdbooklet:avoid-break-end -->
 
 ## Running the Redis Protocol Gateway (`hdb --redis`)
@@ -96,7 +96,7 @@ During `make take-over`, the original Rust binary is preserved in `~/hero/var/he
 | `hdb --status` returns exit code `3` | The daemon is stopped. Start it with `hdb --start` and inspect recent output with `hdb --logs -n 100`. |
 | Startup fails mentioning `redb` | `HERO_DB_STORAGE_ENGINE` is set to `redb` in `hero_router` secrets or env. Remove that secret and run `hdb --start` again. |
 | Daemon exits with status `75` | Blood DB detected a corrupted database file and requested an automatic restart from `hero_proc` to repair it. Check `hdb --logs` to confirm recovery succeeded. |
-| Memory app shows `hero_memory does not answer` | The `happs/memory` UI requires the companion `hero_memory` service in addition to Blood DB. Start it with `lab service core start` or `hero_memory --start`. |
+| Memory app shows `hero_memory does not answer` | The Memory app requires the companion `hero_memory` service in addition to Blood DB. Start it with `lab service core start` or `hero_memory --start`. |
 | Need to verify unit, integration, or compatibility tests | Run `make check` (unit tests + lint), `make test-integration` (uses isolated `db 990` and cleans up), or `make test-compat` (side-by-side comparison against Rust `hero_db`). |
 <!-- mdbooklet:avoid-break-end -->
 

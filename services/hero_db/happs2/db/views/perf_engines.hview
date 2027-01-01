@@ -23,7 +23,7 @@ let bench_nodes = lists.range(node_n).map(i, {node_type="BenchNode", properties=
 let bench_edges = size(created_node_ids) >= 2 ? lists.range(size(created_node_ids) - 1).map(i, {edge_type="links_to", from=created_node_ids.slice(i, i + 1).first().orValue(0), to=created_node_ids.slice(i + 1, i + 2).first().orValue(0), properties=[{key="bench", value="1"}]}) : [{edge_type="links_to", from=0, to=0, properties=[{key="bench", value="1"}]}].filter(x, false)
 let bench_vecs = lists.range(20).map(i, {id=1000 + i, vector=lists.range(vec_dims).map(d, double((i + d + 1) % 7) * 0.125)})
 
-action switch_scratch() = call blood_db.kvs.database_create(req={db=938, encrypted=true})
+action switch_scratch() = call blood_db.kvs.database_create(req={db=938})
     on ok
         set db = result
         toast ok ("Selected isolated benchmark database db " + string(result))

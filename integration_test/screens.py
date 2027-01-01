@@ -1,9 +1,9 @@
 """The screens (happs2/db) on the service that runs here: every page opened on data of all kinds, and the main ones used, with
-what they did looked up in the service. Everything goes in database 991, which is deleted at the end. Needs hnav and blood_navigator.
+what they did looked up in the service. Everything goes in the databases 991 and 990, which are deleted at the end. Needs hnav and blood_navigator.
 
     screens.py [FOLDER]     FOLDER: where pictures go
 """
-import os, sys, time
+import os, pathlib, shutil, sys, time
 from argparse import Namespace
 from concurrent.futures import ThreadPoolExecutor
 
@@ -11,15 +11,23 @@ HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, f"{HERE}/../blood_navigator/examples/test")
 from screen import happ
 from tour_test import Ui, views, visit
-from service import Router
+from service import SERVICE, Router
 
 HNAV = os.path.expanduser("~/hero/bin/hnav")
 HAPP = f"{HERE}/services/hero_db/happs2/db"
+if SERVICE != "blood_db":  # the same screens, that call the service by the name it has here, as `make take-over` builds them
+    source, HAPP = HAPP, f"{HERE}/target/in_place/hero_db/happs2/db"
+    shutil.copytree(source, HAPP, dirs_exist_ok=True)
+    for f in pathlib.Path(HAPP).rglob("*.*"):
+        if f.is_file(): f.write_text(f.read_text().replace("hero.blood_db", "hero.db").replace("blood_db", SERVICE))
 DB = 991
 PICTURES = os.path.abspath(sys.argv[1]) if len(sys.argv) > 1 else ""
 
 
 def call(domain, method, **req): return Router().call(domain, method, {"req": {"db": DB, **req}})
+
+
+def numbers(): return [d["number"] for d in Router().call("kvs", "database_list", {})["databases"]]
 
 
 def fill():
@@ -103,7 +111,51 @@ def path(s):
     s.wait(r"(?i)\bhop", find="op")
 
 
-USES = [("keys", make_key), ("sets?key=test:zset&tab=zset", score), ("cli", command), ("graph_edges", purge), ("vector_search?name=test_index", near), ("graph_traversal", path)]
+def draft(s):
+    """What is typed for one key does not go to the next one."""
+    call("kvs", "redis_set", key="test:other", value="stays")
+    enter(s, "e.g. app:config", "test:text")
+    s.click(button('Load Key"'))
+    s.wait("hello", find="hello")
+    s.click(r'^(\w+)\s+group "Text, code editor" = "hello"')
+    s.ui("ui_key", keys=["ctrl+a"])
+    s.ui("ui_type", text="a draft of test:text")
+    s.wait("a draft of test:text", find="a draft")
+    enter(s, "e.g. app:config", "test:other")
+    s.click(button('Load Key"'))
+    s.wait("stays", find="stays")
+    s.gone("a draft of test:text")
+    s.click(button("Save .SET."))  # nothing is typed for this one: the button does nothing
+    time.sleep(0.5)
+    assert call("kvs", "redis_get", key="test:other")["value"] == "stays"
+
+
+def drop_spaced(s):
+    """The keys of a pattern go, whatever is in their name, and no others: `DEL a b` would take `a` and `b`."""
+    names = ["a b", 'say "hi"', "it's", "tab\there"]
+    for k in ["a", "b", "say", "hi", "test_drop:a b"] + [f"test_drop:{n}" for n in names]: call("kvs", "redis_set", key=k, value="v")
+    enter(s, "e.g. user:\\*", "test_drop:*")
+    s.ui("ui_key", keys=["Enter"])
+    s.click(button(r"Delete Pattern \(4\)"))
+    enter(s, "test_drop", "test_drop:*")
+    s.click(button("Delete Matched Keys"))
+    eventually("they are gone", lambda: call("kvs", "redis_keys", pattern="test_drop:*")["count"] == 0)
+    left = call("kvs", "redis_keys", pattern="*")["keys"]
+    assert {"a", "b", "say", "hi"} <= set(left), left
+
+
+def make_database(s):
+    s.click(button('Create Database"'))
+    enter(s, "Number", str(DB - 1))
+    s.click(button(f"Create db {DB - 1}"))
+    eventually("the database is there", lambda: DB - 1 in numbers())
+
+
+def in_space(s):
+    s.wait(r"3D graph of 3 nodes and 3 links", find="3D graph")
+
+
+USES = [("strings", draft), ("keys", drop_spaced), ("main", make_database), ("graph", in_space), ("keys", make_key), ("sets?key=test:zset&tab=zset", score), ("cli", command), ("graph_edges", purge), ("vector_search?name=test_index", near), ("graph_traversal", path)]
 
 
 def use(one):
@@ -120,6 +172,8 @@ KEYS = {"strings": "test:text", "hashes": "test:hash", "lists": "test:list", "se
 
 def main():
     if PICTURES: os.makedirs(PICTURES, exist_ok=True)
+    taken = {DB, DB - 1} & set(numbers())
+    if taken: sys.exit(f"there is a database {taken} already, and this test deletes those: look whose it is")
     Router().call("kvs", "database_create", {"req": {"db": DB, "encrypted": False}})
     try:
         fill()
@@ -128,7 +182,8 @@ def main():
         with ThreadPoolExecutor(4) as pool:
             seen = list(pool.map(look, views(HAPP)))  # first only looking: then nothing changes under a page
             faults = [f"{page}: {f}" for _, page, fs in seen for f in fs] + sum(pool.map(use, USES), [])
-    finally: Router().call("kvs", "database_delete", {"db": DB})
+    finally:
+        for n in {DB, DB - 1} & set(numbers()): Router().call("kvs", "database_delete", {"db": n})
     for f in faults: print(f)
     print(f"{'FAILED' if faults else 'ok'}: {len(seen)} pages opened, {len(USES)} used, {len(faults)} faults")
     return 1 if faults else 0

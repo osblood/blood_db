@@ -22,7 +22,7 @@ Each subsystem lives in a focused package under `lib/` and is wired into the `se
   - lib/resp (RESP2/RESP3 framing)
 - Service & Interfaces (server/)
   - 129 RPC methods (rpc_bin.sock & hero_router JSON)
-  - Embedded happs (db & memory)
+  - Embedded happ (db)
   - Redis Door (--redis on socket & 127.0.0.1:6378)
   - CLI & hero_proc lifecycle (--start, --status, --logs)
 ```
@@ -113,4 +113,4 @@ Blood DB implements the full `hero_db` contract with a small set of deliberate i
 - **Atomic multi-field writes:** Multi-field and multi-member writes commit atomically as a single transaction.
 - **Strict RESP framing:** Malformed Redis protocol frames whose length does not terminate cleanly close the connection immediately.
 - **Explicit bounds:** Vectors support up to 1,000,000 dimensions, and combined key + member lengths are capped at 65,535 bytes.
-- **Scope exclusions:** Legacy Dioxus `hero_db_ui` screens are replaced by the embedded `happs/db` and `happs/memory` native apps; on-disk file encryption remains disabled (matching Rust `hero_db`).
+- **Scope exclusions:** Legacy Dioxus `hero_db_ui` screens are replaced by the embedded native app `happs2/db`; on-disk file encryption remains disabled (matching Rust `hero_db`).

@@ -41,7 +41,7 @@ hnav --app blood_db/db                                  # from the running progr
 hnav --app services/hero_db/happs2/db                   # from this folder, while you change it
 ```
 
-The screens came from `hero_db` and are ours now: change them in `happs2/db`, then `make screens` copies them to `happs`, for the Rust Navigator. `make contract` leaves them alone. They call `blood_db`; `make take-over` builds the program with screens that call `hero_db`. The happ `memory` of `hero_db` is not here: it is the face of `hero_memory`.
+The screens came from `hero_db` and are ours now: change them in `happs2/db`. `make contract` leaves them alone. They call `blood_db`; `make take-over` builds the program with screens that call `hero_db`. The happ `memory` of `hero_db` is not here: it is the face of `hero_memory`.
 
 ## Settings
 

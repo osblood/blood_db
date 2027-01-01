@@ -59,7 +59,6 @@ component DbFrame(active: string, db: int = 0, crumbs: [{label: string, to: stri
     # Quick jump / create database modal from any screen.
     state show_jump: bool = false
     state jump_idx: int = 1
-    state create_encrypted: bool = true
 
     fn addr(v: string, d: int) -> string = d > 0 ? (v.contains("?") ? v + "&db=" + string(d) : v + "?db=" + string(d)) : v
 
@@ -67,7 +66,7 @@ component DbFrame(active: string, db: int = 0, crumbs: [{label: string, to: stri
         do
             browse addr(to, db)
 
-    action alloc_db() = call blood_db.kvs.database_create(req={db=jump_idx, encrypted=create_encrypted})
+    action alloc_db() = call blood_db.kvs.database_create(req={db=jump_idx})
         on ok
             set show_jump = false
             reload dbs
@@ -239,7 +238,6 @@ component DbFrame(active: string, db: int = 0, crumbs: [{label: string, to: stri
                             Note "Select or allocate any database index from 0 to 999. Database 0 is the protected administrative store."
                             Field "Database index (0..999)"
                                 NumberInput value<=>jump_idx min=0 max=999 step=1 width="160px"
-                            Switch "Server-key encryption at rest" value<=>create_encrypted
                         slot actions
                             Button "Cancel"
                                 on click: set show_jump = false

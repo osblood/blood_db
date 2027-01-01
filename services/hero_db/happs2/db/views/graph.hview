@@ -1,8 +1,7 @@
-# Graph Explorer & Interactive DagGraph Canvas (DB-GRAPH-S01):
-# Renders scanned property-graph nodes & edges via DagGraph with layout switcher
-# (force / dag / radial), edge predicate labels, concept type filter, click node
-# detail drawer, double-click (`on open`) 1-hop neighbor expansion, quick node/
-# edge creation, and Clear Graph protected on db 0.
+# Graph Explorer (DB-GRAPH-S01): the scanned nodes and edges of a property graph, in
+# space (Graph3D) or flat (DagGraph: force / ranked / radial), with a filter on concept
+# type. A click shows a node, a double-click adds its neighbours. Also adds nodes and
+# edges, and clears the graph, but never that of db 0.
 
 view graph "Graph Explorer"
 
@@ -11,7 +10,7 @@ import "widgets/frame"
 use blood_db.graphdb
 
 state db: int = 0 route
-state layout_mode: string = "force" route
+state layout_mode: string = "3d" route
 state type_filter: string = ""
 state scan_limit: int = 80
 state selected_node: string = ""
@@ -49,6 +48,8 @@ query sel_nbrs = blood_db.graphdb.graph_neighbors(req={db=db, node_id=sel_id, di
 
 fn node_label(id: int, p: {string: string}) -> string = (p[?"name"].orValue("") != "" ? p[?"name"].orValue("") : p[?"title"].orValue("") != "" ? p[?"title"].orValue("") : p[?"label"].orValue("") != "" ? p[?"label"].orValue("") : "#" + string(id))
 fn node_type_of(p: {string: string}) -> string = p[?"_type"].orValue("") != "" ? p[?"_type"].orValue("Node") : "Node"
+# The colour of an edge in space follows its type: Graph3D knows these kinds.
+fn kind_of(t: string, types: [string]) -> string = ["feeds", "precedes", "requires", "alternative", "affects", "undoes"][math.greatest(0, types.indexOf(t)) % 6]
 fn tone_for_type(t: string) -> string = t.lowerAscii().contains("person") || t.lowerAscii().contains("user") ? "accent" : t.lowerAscii().contains("org") || t.lowerAscii().contains("company") ? "info" : t.lowerAscii().contains("doc") || t.lowerAscii().contains("project") ? "success" : "neutral"
 
 let scanned_objs = nscan.?value.?objects.orValue([])
@@ -60,6 +61,15 @@ let dag_nodes = visible_nodes.map(n, {id=string(n.id), label=n.label, state=n.nt
 
 let raw_edges = escan.?value.?objects.orValue([])
 let dag_edges = raw_edges.map(e, {from=e.properties[?"_from"].orValue(""), to=e.properties[?"_to"].orValue(""), label=e.properties[?"_type"].orValue("")}).filter(e, e.from != "" && e.to != "" && dag_nodes.exists(n, n.id == e.from) && dag_nodes.exists(n, n.id == e.to))
+
+fn kind_dot(k: string) -> string = k == "feeds" ? "#3b82f6" : k == "precedes" ? "#22c55e" : k == "requires" ? "#f59e0b" : k == "undoes" ? "#ef4444" : k == "alternative" ? "#a855f7" : "#ec4899"
+
+# In space: the more edges, the larger; the type gives the colour.
+let edge_types = dag_edges.map(e, e.label).distinct().sort()
+let degree = dag_edges.map(e, e.from).countBy(x, x).transformMapEntry(i, x, {x.key: x.n})
+let degree_in = dag_edges.map(e, e.to).countBy(x, x).transformMapEntry(i, x, {x.key: x.n})
+let space_nodes = visible_nodes.map(n, {id=string(n.id), label=n.label, sub=n.ntype, kind="group", group=n.ntype, weight=degree[?string(n.id)].orValue(0) + degree_in[?string(n.id)].orValue(0), parent="", ring=n.id in expanded_ids, tip="#" + string(n.id) + (n.props_summary != "" ? "\n" + n.props_summary : "") + "\ndouble-click to add its neighbours"})
+let space_links = dag_edges.map(e, {from=e.from, to=e.to, kind=kind_of(e.label, edge_types), weight=1, dim=(selected_node != "" && e.from != selected_node && e.to != selected_node)})
 
 let gs = gstats.?value.orValue({})
 let total_nodes = gs[?"node_count"].orValue("") != "" ? int(gs[?"node_count"].orValue("0")) : size(merged_nodes)
@@ -170,11 +180,11 @@ DbFrame active="graph" db=db crumbs=[{label="Databases", to="main"}, {label="Gra
         StatCard label="Canvas Sample" value=(string(size(dag_nodes)) + " / " + string(size(dag_edges))) hint="rendered nodes / edges" tone="success" word="live"
         StatCard label="Active Ontology" value=active_onto hint="schema constraint" href=(db > 0 ? "ontologies?db=" + string(db) : "ontologies")
 
-    Card title="Graph Topology Canvas (DagGraph)"
+    Card title="Graph Topology Canvas"
         Column gap=3
             Row gap=3 align=end wrap=true
                 Field "Layout Engine"
-                    Segmented ["force", "dag", "radial"] labels=["Force-Directed", "Ranked DAG", "Radial Rings"] value<=>layout_mode
+                    Segmented ["3d", "force", "dag", "radial"] labels=["3D", "Force-Directed", "Ranked DAG", "Radial Rings"] value<=>layout_mode
                 Field "Concept Filter"
                     Select ([""] + concept_types) labels=(["All concept types (" + string(size(merged_nodes)) + ")"] + concept_types) value<=>type_filter width="220px"
                 Field "Canvas Node Cap"
@@ -188,6 +198,17 @@ DbFrame active="graph" db=db crumbs=[{label="Databases", to="main"}, {label="Gra
                 Skeleton rows=6
             elif size(dag_nodes) == 0
                 EmptyState "No graph nodes match in this database. Click '+ Add Node' above to create nodes and edges." icon="collab"
+            elif layout_mode == "3d"
+                Graph3D space_nodes links=space_links selected<=>selected_node height=math.greatest(480, ui.height - 380) theme="auto" labels="auto"
+                    on open
+                        set selected_node = key
+                        if key.matches("^[0-9]+$"): expand_neighbors(nid=int(key))
+                Row gap=3 align=center wrap=true
+                    for t in edge_types key t max 24
+                        Row gap=1 align=center
+                            El tag="span" style=("width:8px;height:8px;border-radius:99px;background:" + kind_dot(kind_of(t, edge_types)))
+                            Text t size=12 tone=mut
+                    Text "drag to turn, scroll to zoom, click to inspect, double-click to add the neighbours" size=12 tone=faint
             else
                 DagGraph dag_nodes edges=dag_edges selected<=>selected_node layout=(layout_mode == "dag" ? "dag" : layout_mode == "radial" ? "radial" : "force") height=480
                     on select: set selected_node = key

@@ -4,14 +4,14 @@ Blood DB pairs a native typed property graph (`graphdb`) with an on-disk schema 
 
 ## Exploring and Editing Graphs Visually
 
-Open **Graph Explorer** in `happs/db` to inspect the topology of your active logical database on an interactive canvas:
+Open **Graph Explorer** in `happs2/db` to inspect the topology of your active logical database on an interactive canvas:
 
-<!-- mdbooklet:image width="100%" align="center" caption="Graph Explorer in happs/db rendering typed nodes and directed edges in db 2 with Force-Directed, Ranked DAG, and Radial Rings layouts under the active technology ontology." -->
+<!-- mdbooklet:image width="100%" align="center" caption="Graph Explorer in happs2/db rendering typed nodes and directed edges in db 2 with Force-Directed, Ranked DAG, and Radial Rings layouts under the active technology ontology." -->
 ![Blood DB Graph Explorer](../img/03_db_graph_explorer.png)
 
 The Graph section of the sidebar provides four focused views:
 
-1. **Graph Explorer** — Visual topology canvas supporting **Force-Directed**, **Ranked DAG**, and **Radial Rings** layouts, concept-type filtering, node caps, and click-to-inspect / double-click 1-hop expansion.
+1. **Graph Explorer** — Visual topology canvas in **3D**, or flat with the **Force-Directed**, **Ranked DAG** and **Radial Rings** layouts, concept-type filtering, node caps, and click-to-inspect / double-click 1-hop expansion.
 2. **Graph Nodes** — Searchable inventory of all nodes by concept type and property filter, with inline creation, editing, and deletion.
 3. **Graph Edges** — Directed predicate browser showing source node, edge label, target node, and edge properties.
 4. **Traversal & Queries** — Run multi-hop neighborhood walks, breadth-first traversals, and shortest-path lookups between any two node IDs.
@@ -37,9 +37,9 @@ hdb -n 2 GRAPH.SHORTESTPATH 1 2
 
 ## Managing Ontologies and Strict Schema Enforcement
 
-An **ontology** defines the allowed node concepts, edge predicates, directional rules, aliases, and valid source-to-target relationships for a database. Open **Ontology Registry** in `happs/db` to seed built-in schemas, activate an ontology, or toggle strict write validation.
+An **ontology** defines the allowed node concepts, edge predicates, directional rules, aliases, and valid source-to-target relationships for a database. Open **Ontology Registry** in `happs2/db` to seed built-in schemas, activate an ontology, or toggle strict write validation.
 
-<!-- mdbooklet:image width="100%" align="center" caption="Ontology Registry in happs/db showing the built-in template loader, active schema enforcement toggle (Strict Mode), and loaded ontologies in db 2." -->
+<!-- mdbooklet:image width="100%" align="center" caption="Ontology Registry in happs2/db showing the built-in template loader, active schema enforcement toggle (Strict Mode), and loaded ontologies in db 2." -->
 ![Blood DB Ontology Registry](../img/04_db_ontology_registry.png)
 
 Use the sibling **Types & Reasoner** view to inspect concept hierarchies, aliases, and allowed relationship pairs, and **Schema Editor** to author or edit custom JSON/OWL ontology definitions.

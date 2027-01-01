@@ -1,7 +1,7 @@
 # Databases Overview & Inventory (DB-KEY-S01):
 # Lists all open databases (0..999), highlights active DB context, locks db 0
-# against deletion/flushing (DB-KEY-R03), creates isolated databases with
-# server-key encryption control, and deletes non-zero databases with typed
+# against deletion/flushing (DB-KEY-R03), creates isolated
+# databases (not encrypted: the server refuses it, hero_db#194), and deletes non-zero databases with typed
 # confirmation (UI-R07).
 
 view main "Databases"
@@ -18,7 +18,6 @@ state find_q: string = ""
 state show_create: bool = false
 state auto_index: bool = false
 state new_db_num: int = 1
-state new_db_enc: bool = true
 state del_open: bool = false
 state del_target: int = -1
 
@@ -52,7 +51,7 @@ let ontos_href = db > 0 ? "ontologies?db=" + string(db) : "ontologies"
 let vecs_href = db > 0 ? "vectors?db=" + string(db) : "vectors"
 let sys_href = db > 0 ? "sys_health?db=" + string(db) : "sys_health"
 
-action create_fixed() = call blood_db.kvs.database_create(req={db=new_db_num, encrypted=new_db_enc})
+action create_fixed() = call blood_db.kvs.database_create(req={db=new_db_num})
     on ok
         set show_create = false
         set db = result
@@ -61,7 +60,7 @@ action create_fixed() = call blood_db.kvs.database_create(req={db=new_db_num, en
         toast ok ("Created and selected db " + string(result))
     on err: toast error ("database_create: " + err.message)
 
-action create_auto() = call blood_db.kvs.database_create(req={encrypted=new_db_enc})
+action create_auto() = call blood_db.kvs.database_create(req={})
     on ok
         set show_create = false
         set db = result
@@ -158,12 +157,11 @@ DbFrame active="main" db=db
     Modal "Create Isolated Database" open=show_create width=460
         on close: set show_create = false
         Column gap=3
-            Note "Allocate a logical database (1..999). Encryption setting is durable for the lifetime of the database."
+            Note "Allocate a logical database (1..999). It is not encrypted on disk: that is off on this server."
             Switch "Auto-assign lowest free database index" value<=>auto_index
             if !auto_index
                 Field "Database index (1..999)" error=(new_db_num < 1 || new_db_num > 999 ? "Choose an index between 1 and 999 (db 0 is reserved)." : "")
                     NumberInput value<=>new_db_num min=1 max=999 step=1 width="160px"
-            Switch "Encrypt at rest with server key" value<=>new_db_enc
         slot actions
             Button "Cancel"
                 on click: set show_create = false

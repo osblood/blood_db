@@ -4,9 +4,9 @@ Blood DB's `vectordb` domain stores dense floating-point embeddings on disk and 
 
 ## Running Similarity Search in the DB App
 
-Open **Similarity Search** under **Vector Search** in `happs/db` to test queries interactively against any vector collection in the active database:
+Open **Similarity Search** under **Vector Search** in `happs2/db` to test queries interactively against any vector collection in the active database:
 
-<!-- mdbooklet:image width="100%" align="center" caption="Vector Similarity Search (k-NN) in happs/db querying the 4-dimensional Euclidean collection chunk_index with configurable Top-K, ef_search beam width, and ranked similarity results." -->
+<!-- mdbooklet:image width="100%" align="center" caption="Vector Similarity Search (k-NN) in happs2/db querying the 4-dimensional Euclidean collection chunk_index with configurable Top-K, ef_search beam width, and ranked similarity results." -->
 ![Blood DB Vector Similarity Search](../img/05_db_vector_search.png)
 
 The **Vector Search** section of the sidebar provides three views:

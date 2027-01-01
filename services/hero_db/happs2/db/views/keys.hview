@@ -21,6 +21,8 @@ state ns_selected: string = ""
 state find_q: string = ""
 state typed_keys: [string] = []
 state ask_del_pattern: bool = false
+# The keys that the question names: a new scan does not change them.
+state doomed: [string] = []
 
 # Create Key modal state
 state show_new: bool = false
@@ -41,6 +43,8 @@ query ks = blood_db.system.server_info(req={db=db, section="keyspace"})
 query scanned = blood_db.kvs.redis_scan(req={db=db, cursor=cursor, pattern=eff_pattern, count=page_limit})
 
 fn parse_keys(txt: string) -> int = txt.contains("keys=") ? int(txt.split("keys=").slice(1, 2).first().orValue("0").split(",").first().orValue("0").split("\r").first().orValue("0").split("\n").first().orValue("0")) : 0
+# One word of a command, whatever is in it: `"` cannot stand between `"`, but it can between `'`.
+fn quoted(k: string) -> string = "\"" + k.replace("\"", "\"'\"'\"") + "\""
 fn ns_prefix(k: string) -> string = k.contains(":") ? k.split(":").first().orValue("(root)") : "(root)"
 
 let scanned_keys = scanned.?value.?keys.orValue([])
@@ -68,12 +72,14 @@ action apply_new_ttl(k: string) = call blood_db.kvs.redis_expire(req={db=db, key
         toast error ("Created key, but EXPIRE failed: " + err.message)
         finish_new(k=k)
 
-action create_string() = call blood_db.kvs.redis_set(req={db=db, key=new_key.trim(), value=new_val})
+# SETNX: a key that is there already keeps its value.
+action create_string() = call blood_db.kvs.redis_setnx(req={db=db, key=new_key.trim(), value=new_val})
     on ok
-        toast ok ("Created string key '" + new_key.trim() + "'")
-        if new_ttl > 0: apply_new_ttl(k=new_key.trim())
-        if new_ttl <= 0: finish_new(k=new_key.trim())
-    on err: toast error ("redis_set: " + err.message)
+        if !result: toast error ("Key '" + new_key.trim() + "' is there already: nothing was written. Inspect it to change it.")
+        if result: toast ok ("Created string key '" + new_key.trim() + "'")
+        if result && new_ttl > 0: apply_new_ttl(k=new_key.trim())
+        if result && new_ttl <= 0: finish_new(k=new_key.trim())
+    on err: toast error ("redis_setnx: " + err.message)
 
 action create_hash() = call blood_db.kvs.redis_hset(req={db=db, key=new_key.trim(), field=new_field.trim(), value=new_val})
     on ok
@@ -111,19 +117,20 @@ action create_stream() = call blood_db.kvs.stream_add(req={db=db, key=new_key.tr
         if new_ttl <= 0: finish_new(k=new_key.trim())
     on err: toast error ("stream_add: " + err.message)
 
-action scan_by_type(tp: string, pat: string) = call blood_db.kvs.redis_exec(req={db=db, command="SCAN " + cursor + " MATCH " + pat + " COUNT " + string(page_limit) + " TYPE " + tp})
+action scan_by_type(tp: string, pat: string) = call blood_db.kvs.redis_exec(req={db=db, command="SCAN " + cursor + " MATCH " + quoted(pat) + " COUNT " + string(page_limit) + " TYPE " + tp})
     on ok
-        set typed_keys = result.result.contains(",[") ? json.decode("[" + result.result.substring(result.result.indexOf(",[") + 2).replace("]]", "]"), [string]).orValue([]) : []
+        set typed_keys = result.error ? [] : json.decode(result.result).slice(1, 2).flatten()
+        if result.error: toast error ("SCAN TYPE: " + result.display)
     on err: toast error ("SCAN TYPE: " + err.message)
 
-action delete_pattern_keys() = call blood_db.kvs.redis_exec(req={db=db, command="DEL " + raw_keys.join(" ")})
+action delete_pattern_keys() = call blood_db.kvs.redis_exec(req={db=db, command="DEL " + doomed.map(k, quoted(k)).join(" ")})
     on ok
         set ask_del_pattern = false
         set sel_key = ""
         reload scanned
         reload ks
         if type_filter != "all": scan_by_type(tp=type_filter, pat=eff_pattern)
-        toast ok ("Deleted " + string(size(raw_keys)) + " key(s) matching '" + eff_pattern + "'")
+        toast ok ("Deleted " + result.result + " key(s) matching '" + eff_pattern + "'")
     on err: toast error ("DEL pattern: " + err.message)
 
 action delete_one() = call blood_db.kvs.redis_del(req={db=db, key=del_key})
@@ -152,7 +159,9 @@ DbFrame active="keys" db=db crumbs=[{label="Databases", to="main"}, {label="Keys
                     if type_filter != "all": scan_by_type(tp=type_filter, pat=eff_pattern)
             if db > 0 && eff_pattern != "*" && size(raw_keys) > 0
                 Button ("Delete Pattern (" + string(size(raw_keys)) + ")…") tone=danger icon="trash"
-                    on click: set ask_del_pattern = true
+                    on click
+                        set doomed = raw_keys
+                        set ask_del_pattern = true
             Button "Create Key" tone=primary icon="plus"
                 on click
                     set new_key = ""
@@ -244,15 +253,17 @@ DbFrame active="keys" db=db crumbs=[{label="Databases", to="main"}, {label="Keys
                         # SCAN reads one batch: no match in it is not "no key".
                         EmptyState (find_q.trim() != "" ? "No scanned key matches “" + find_q.trim() + "”" : "No key matches “" + (pattern.trim() == "" ? "*" : pattern.trim()) + "” in this batch") sub=(next_cur != "0" && next_cur != "" ? "SCAN reads " + string(page_limit) + " keys at a time: Next Cursor reads the next batch." : "That was the whole database. Check the pattern: * matches any run of characters, ? one.")
 
-    KeyInspector db=db key_name=sel_key open=(sel_key != "")
-        on close: set sel_key = ""
-        on deleted
-            set sel_key = ""
-            reload scanned
-            reload ks
-        on updated
-            reload scanned
-            reload ks
+    # One for each key: what is typed for a key never goes to the next one.
+    for at in [string(db) + "/" + sel_key] key at
+        KeyInspector db=db key_name=sel_key open=(sel_key != "")
+            on close: set sel_key = ""
+            on deleted
+                set sel_key = ""
+                reload scanned
+                reload ks
+            on updated
+                reload scanned
+                reload ks
 
     Modal ("Create Key in db " + string(db)) open=show_new width=500
         on close: set show_new = false
@@ -288,7 +299,7 @@ DbFrame active="keys" db=db crumbs=[{label="Databases", to="main"}, {label="Keys
         on cancel: set del_key = ""
         on confirm: delete_one()
 
-    Confirm ("Delete " + string(size(raw_keys)) + " key(s) matching '" + eff_pattern + "'?") open=ask_del_pattern effect=("Deletes all " + string(size(raw_keys)) + " scanned key(s) matching '" + eff_pattern + "' in db " + string(db) + ". Locked on db 0.") object=[["Database", "db " + string(db)], ["Pattern", eff_pattern], ["Keys", string(size(raw_keys))]] verb="Delete Matched Keys" tone="danger" type=eff_pattern
+    Confirm ("Delete " + string(size(doomed)) + " key(s) matching '" + eff_pattern + "'?") open=ask_del_pattern effect=("Deletes all " + string(size(doomed)) + " scanned key(s) matching '" + eff_pattern + "' in db " + string(db) + ". Locked on db 0.") object=[["Database", "db " + string(db)], ["Pattern", eff_pattern], ["Keys", string(size(doomed))]] verb="Delete Matched Keys" tone="danger" type=eff_pattern
         on cancel: set ask_del_pattern = false
         on confirm
-            if db > 0 && size(raw_keys) > 0: delete_pattern_keys()
+            if db > 0 && size(doomed) > 0: delete_pattern_keys()

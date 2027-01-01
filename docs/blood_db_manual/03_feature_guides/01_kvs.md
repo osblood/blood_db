@@ -4,9 +4,9 @@ Blood DB's `kvs` domain provides Redis-compatible strings, counters, hashes, lis
 
 ## Browsing and Editing Keys in the DB App
 
-Open **Keys Browser** in `happs/db` to inspect any logical database without blocking the server. The browser uses bounded cursor scans (`SCAN`) so even large keyspaces stay responsive.
+Open **Keys Browser** in `happs2/db` to inspect any logical database without blocking the server. The browser uses bounded cursor scans (`SCAN`) so even large keyspaces stay responsive.
 
-<!-- mdbooklet:image width="100%" align="center" caption="The Keys Browser in happs/db showing bounded cursor scanning, glob pattern and data type filters, colon-delimited namespace grouping, and per-key Inspect and Delete actions." -->
+<!-- mdbooklet:image width="100%" align="center" caption="The Keys Browser in happs2/db showing bounded cursor scanning, glob pattern and data type filters, colon-delimited namespace grouping, and per-key Inspect and Delete actions." -->
 ![Blood DB Keys Browser](../img/02_db_keys_browser.png)
 
 Use the sidebar **KVS Types** section to switch directly into type-specific editors:

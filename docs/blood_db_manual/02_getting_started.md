@@ -17,14 +17,14 @@ If you want Blood DB to serve as your machine's primary `hero_db` service (migra
 
 ## Step 2: Open the DB and Memory Apps in Hero Navigator
 
-Launch either embedded `happ` directly from your terminal using `hnav`:
+Launch either app directly from your terminal using `hnav`:
 
 ```bash
 # Open the Blood DB workbench (keys, graphs, ontologies, vectors, health)
-hnav --app ~/hero/code/blood_db/services/hero_db/happs/db
+hnav --app ~/hero/code/blood_db/services/hero_db/happs2/db
 
-# Open the Hero Memory workbench (workspaces, collections, grounded Q&A)
-hnav --app ~/hero/code/blood_db/services/hero_db/happs/memory
+# Open the Hero Memory workbench, from the repository hero_db (workspaces, collections, grounded Q&A)
+hnav --app ~/hero/code/hero_db/services/hero_db/happs2/memory
 ```
 
 Pass `--light` if you prefer light mode regardless of your OS appearance. Inside either window, press **Cmd+K** (or **Ctrl+K**) at any time to open the **Command Palette** and jump straight to any screen, key, ontology, or vector index.
