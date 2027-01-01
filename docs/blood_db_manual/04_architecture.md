@@ -22,7 +22,7 @@ Each subsystem lives in a focused package under `lib/` and is wired into the `se
   - lib/resp (RESP2/RESP3 framing)
 - Service & Interfaces (server/)
   - 129 RPC methods (rpc_bin.sock & hero_router JSON)
-  - Embedded happ (db)
+  - Embedded happ (db, 24 screens)
   - Redis Door (--redis on socket & 127.0.0.1:6378)
   - CLI & hero_proc lifecycle (--start, --status, --logs)
 ```
@@ -44,6 +44,29 @@ Each subsystem lives in a focused package under `lib/` and is wired into the `se
 | `lib/resp` | Pure RESP2/RESP3 protocol encoder and decoder without socket coupling | `lib/reply` |
 | `server/` | Binary RPC server (129 methods), Hero Router secrets loader, Redis gateway, CLI entry point | `lib/database`, `lib/resp` |
 <!-- mdbooklet:avoid-break-end -->
+
+## What Each Domain Stores
+
+Each of the up to 1,000 databases (`db 0` through `db 999`) keeps its own keys, graph, ontologies and vectors apart from the others.
+
+<!-- mdbooklet:avoid-break-start -->
+| Model | Domain | What It Stores | Typical End-User Tasks |
+|---|---|---|---|
+| **Key-Value Store** | `kvs` | Strings, counters, hashes, lists, sets, sorted sets, and append-only streams with TTL expiry | App state, sessions, queues, leaderboards, event logs |
+| **Property Graph** | `graphdb` | Typed nodes and directed edges with arbitrary key-value properties | Knowledge graphs, service maps, dependency walks, shortest paths |
+| **Ontology Registry** | `ontologydb` | 10 built-in domain schemas plus custom JSON/OWL ontologies with optional strict enforcement | Guarantee every node and edge matches an approved domain vocabulary |
+| **Vector Search** | `vectordb` | Dense float embeddings indexed with parallel HNSW (`cosine`, `euclidean`, `manhattan`) | Semantic search, nearest-neighbour retrieval, recommendation |
+| **Operations** | `system` | Health telemetry, memory stats, runtime config, compaction, and built-in benchmarks | Live liveness probes, storage hygiene, performance verification |
+<!-- mdbooklet:avoid-break-end -->
+
+## How Applications Reach Blood DB
+
+Every client uses the exact same underlying storage engine regardless of transport:
+
+- **Hero Navigator (`hnav`)** — Native GPU desktop UI communicating through `hero_router`.
+- **Binary RPC (`rpc_bin.sock`)** — Low-latency native socket used by Hero services and the `hdb` CLI.
+- **JSON-RPC via `hero_router`** — Available at `/local/blood_db/api/<domain>/rpc` (or `/local/hero_db/api/<domain>/rpc` after take-over) across all five domains (`kvs`, `graphdb`, `ontologydb`, `vectordb`, `system`).
+- **Redis Protocol (`hdb --redis`)** — Optional RESP2/RESP3 gateway listening on a Unix socket and `127.0.0.1:6378` for Redis clients, for the commands that Blood DB has (`redis-cli`, Python `redis-py`, Node `ioredis`).
 
 ## Runtime Concurrency and Durability Model
 
@@ -113,4 +136,4 @@ Blood DB implements the full `hero_db` contract with a small set of deliberate i
 - **Atomic multi-field writes:** Multi-field and multi-member writes commit atomically as a single transaction.
 - **Strict RESP framing:** Malformed Redis protocol frames whose length does not terminate cleanly close the connection immediately.
 - **Explicit bounds:** Vectors support up to 1,000,000 dimensions, and combined key + member lengths are capped at 65,535 bytes.
-- **Scope exclusions:** Legacy Dioxus `hero_db_ui` screens are replaced by the embedded native app `happs2/db`; on-disk file encryption remains disabled (matching Rust `hero_db`).
+- **Scope exclusions:** Legacy Dioxus `hero_db_ui` screens are replaced by the embedded app `db`. The app `memory` of `hero_db` is not in Blood DB, for it is the window of the service `hero_memory`; on-disk file encryption remains disabled (matching Rust `hero_db`).

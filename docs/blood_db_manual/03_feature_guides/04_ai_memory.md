@@ -1,12 +1,12 @@
 # AI Memory Workspace
 
-Alongside the low-level database workbench (`happs2/db`), there is the **Hero Memory** desktop application (`happs2/memory` of the repository `hero_db`), which works on Blood DB. Hero Memory gives end users a document-centric workspace for organizing collections, exploring extracted topic graphs, running hybrid semantic search, and asking grounded questions with inline source citations.
+**Hero Memory is an app of its own, and not a part of Blood DB.** It is the window of another service, `hero_memory`, which keeps its data in the database of your Hero. This page is here because it shows what you can build on such a database. Hero Memory gives end users a document-centric workspace for organizing collections, exploring extracted topic graphs, running hybrid semantic search, and asking grounded questions with inline source citations.
 
 ## How Hero Memory Pairs with Blood DB
 
-The Memory app connects through `hero_router` to the `hero_memory` knowledge service, which uses Blood DB (`hero_db` / `blood_db`) underneath to persist document chunks, property-graph topics, ontologies, and HNSW vector embeddings.
+The window asks `hero_memory` through `hero_router`. `hero_memory` connects to the service with the name `hero_db`, and keeps all its data there. That is the Rust database, or Blood DB after [`make take-over`](../05_operations.md). Blood DB under its own name, `blood_db`, is not used by it.
 
-Launch the Memory app at any time from your terminal:
+The window is not in this repo, and `hdb` does not carry it. Its files are in the repo `hero_db`. With that repo beside this one:
 
 ```bash
 hnav --app ~/hero/code/hero_db/services/hero_db/happs2/memory
@@ -16,9 +16,9 @@ If `hero_memory` is not currently running on your Hero node, the Memory app stil
 
 ## Asking Grounded Questions with Citations
 
-Open **Ask** in the left sidebar of the Memory app to query your indexed workspaces with retrieval-augmented generation and optional reranking:
+Open **Ask** in the left sidebar of Hero Memory to query your indexed workspaces with retrieval-augmented generation and optional reranking:
 
-<!-- mdbooklet:image width="100%" align="center" caption="The Ask & Retrieval Workbench in the Memory app showing retrieval mode selectors (Best match, Similar meaning, Passages only), collection and dimension scopes, reranking toggle, Top-K control, and suggested grounded prompts." -->
+<!-- mdbooklet:image width="100%" align="center" caption="The Ask & Retrieval Workbench in Hero Memory showing retrieval mode selectors (Best match, Similar meaning, Passages only), collection and dimension scopes, reranking toggle, Top-K control, and suggested grounded prompts." -->
 ![Hero Memory Ask and Retrieval Workbench](../img/08_memory_ask.png)
 
 <!-- mdbooklet:page-break -->

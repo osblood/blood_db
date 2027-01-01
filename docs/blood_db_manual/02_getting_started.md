@@ -1,6 +1,6 @@
 # Getting Started: 5-Minute Walkthrough
 
-This walkthrough takes you from zero to browsing keys, building a schema-checked knowledge graph, and running nearest-neighbour vector search using the `hdb` command line and the native Hero Navigator apps.
+This walkthrough takes you from zero to browsing keys, building a schema-checked knowledge graph, and running nearest-neighbour vector search using the `hdb` command line and its window in Hero Navigator.
 
 ## Step 1: Start Blood DB and Verify Health
 
@@ -15,19 +15,19 @@ hdb PING            # returns PONG from database 0
 
 If you want Blood DB to serve as your machine's primary `hero_db` service (migrating and verifying every existing row while keeping the Rust binary intact for rollback), run `make take-over`. See [CLI, Redis Door, and Service Operations](./05_operations.md) for details.
 
-## Step 2: Open the DB and Memory Apps in Hero Navigator
+## Step 2: Open the DB App in Hero Navigator
 
-Launch either app directly from your terminal using `hnav`:
+The window is inside the program. Open it with `hnav`, from the running service or from this folder:
 
 ```bash
-# Open the Blood DB workbench (keys, graphs, ontologies, vectors, health)
-hnav --app ~/hero/code/blood_db/services/hero_db/happs2/db
+# From the running service
+hnav --app blood_db/db
 
-# Open the Hero Memory workbench, from the repository hero_db (workspaces, collections, grounded Q&A)
-hnav --app ~/hero/code/hero_db/services/hero_db/happs2/memory
+# From the source
+hnav --app ~/hero/code/blood_db/services/hero_db/happs2/db
 ```
 
-Pass `--light` if you prefer light mode regardless of your OS appearance. Inside either window, press **Cmd+K** (or **Ctrl+K**) at any time to open the **Command Palette** and jump straight to any screen, key, ontology, or vector index.
+Pass `--light` if you prefer light mode regardless of your OS appearance. Inside the window, press **Cmd+K** (or **Ctrl+K**) at any time to open the **Command Palette** and jump straight to any screen, key, ontology, or vector index.
 
 ## Step 3: Manage Logical Databases (`0..999`)
 
