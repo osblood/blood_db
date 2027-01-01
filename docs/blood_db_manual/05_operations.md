@@ -37,7 +37,7 @@ All status and metadata inspection flags (`--status`, `--list`, `--health`, `--v
 
 ## Running the Redis Protocol Gateway (`hdb --redis`)
 
-Standard Redis clients (`redis-cli`, Python `redis-py`, Node `ioredis`, Go `go-redis`) can talk directly to Blood DB by starting the built-in RESP2/RESP3 gateway:
+Apps that speak the protocol of Redis (RESP2 or RESP3) can talk to Blood DB through its gateway. **It has the commands of Blood DB, and not all of Redis:** there is no publish and subscribe, no `MULTI`, and no scripts. Start it like this:
 
 ```bash
 # Listen on Unix socket + 127.0.0.1:6378 (default)
@@ -96,7 +96,7 @@ During `make take-over`, the original Rust binary is preserved in `~/hero/var/he
 | `hdb --status` returns exit code `3` | The daemon is stopped. Start it with `hdb --start` and inspect recent output with `hdb --logs -n 100`. |
 | Startup fails mentioning `redb` | `HERO_DB_STORAGE_ENGINE` is set to `redb` in `hero_router` secrets or env. Remove that secret and run `hdb --start` again. |
 | Daemon exits with status `75` | Blood DB detected a corrupted database file and requested an automatic restart from `hero_proc` to repair it. Check `hdb --logs` to confirm recovery succeeded. |
-| Memory app shows `hero_memory does not answer` | The `happs/memory` UI requires the companion `hero_memory` service in addition to Blood DB. Start it with `lab service core start` or `hero_memory --start`. |
+| The app Hero Memory shows `hero_memory does not answer` | That app is not a part of Blood DB. It needs the service `hero_memory`. Start it with `lab service core start` or `hero_memory --start`. |
 | Need to verify unit, integration, or compatibility tests | Run `make check` (unit tests + lint), `make test-integration` (uses isolated `db 990` and cleans up), or `make test-compat` (side-by-side comparison against Rust `hero_db`). |
 <!-- mdbooklet:avoid-break-end -->
 
